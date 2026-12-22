@@ -1,0 +1,22 @@
+[package]
+name = "selahcue-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native Rust Axum HTTP/WebSocket server, SQLite FTS5 Bible engine, LAN Remote Hub, Local Folder Indexer, and Gemini proxy for SelahCue"
+
+[dependencies]
+selahcue-core = { path = "../selahcue-core" }
+axum.workspace = true
+tokio.workspace = true
+tower-http.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+reqwest.workspace = true
+local-ip-address.workspace = true
+notify.workspace = true
+rand.workspace = true
+subtle.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

@@ -1,0 +1,12 @@
+[package]
+name = "selahcue-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-allocation core Scripture canon, spoken ASR cue normalizer, and inverted index search engine for SelahCue"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+regex.workspace = true
+once_cell.workspace = true

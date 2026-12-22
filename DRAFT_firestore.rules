@@ -1,0 +1,203 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(uid) {
+      return isVerified() && request.auth.uid == uid;
+    }
+
+    function isValidSlidePreview(slide) {
+      return slide is map
+        && slide.keys().hasAll(['id', 'label', 'heading', 'body', 'footer'])
+        && slide.keys().hasOnly(['id', 'label', 'heading', 'body', 'footer'])
+        && slide.id is string && slide.id.size() >= 1 && slide.id.size() <= 64
+        && slide.label is string && slide.label.size() <= 64
+        && slide.heading is string && slide.heading.size() <= 200
+        && slide.body is string && slide.body.size() <= 1500
+        && slide.footer is string && slide.footer.size() <= 160;
+    }
+
+    function isValidSlidesList(slides, maxCount) {
+      return slides is list
+        && slides.size() <= maxCount
+        && (slides.size() == 0 || isValidSlidePreview(slides[0]));
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'preferredTheme', 'defaultTargetLang', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'preferredTheme', 'defaultTargetLang', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && data.uid == request.auth.uid && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.preferredTheme in ['dark', 'light']
+        && data.defaultTargetLang is string && data.defaultTargetLang.size() >= 2 && data.defaultTargetLang.size() <= 16
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidServicePlan(data) {
+      return data.keys().hasAll(['ownerId', 'title', 'dateLabel', 'targetEndTime', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'title', 'dateLabel', 'targetEndTime', 'status', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.dateLabel is string && data.dateLabel.size() >= 1 && data.dateLabel.size() <= 64
+        && data.targetEndTime is string && data.targetEndTime.size() >= 1 && data.targetEndTime.size() <= 32
+        && data.status in ['draft', 'live', 'completed']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidServiceSegment(data, serviceId) {
+      return data.keys().hasAll(['serviceId', 'ownerId', 'orderIndex', 'type', 'title', 'speaker', 'plannedDurationSec', 'actualDurationSec', 'stageNotes', 'slides', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['serviceId', 'ownerId', 'orderIndex', 'type', 'title', 'speaker', 'plannedDurationSec', 'actualDurationSec', 'stageNotes', 'slides', 'createdAt', 'updatedAt'])
+        && data.serviceId is string && data.serviceId == serviceId && isValidId(data.serviceId)
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.orderIndex is int && data.orderIndex >= 0 && data.orderIndex <= 200
+        && data.type in ['scripture', 'lyrics', 'slide', 'sermon', 'announcement']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.speaker is string && data.speaker.size() <= 100
+        && data.plannedDurationSec is int && data.plannedDurationSec >= 0 && data.plannedDurationSec <= 18000
+        && data.actualDurationSec is int && data.actualDurationSec >= 0 && data.actualDurationSec <= 18000
+        && data.stageNotes is string && data.stageNotes.size() <= 600
+        && isValidSlidesList(data.slides, 30)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLibraryItem(data) {
+      return data.keys().hasAll(['ownerId', 'category', 'title', 'subtitle', 'slides', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'category', 'title', 'subtitle', 'slides', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.category in ['song', 'scripture', 'deck']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.subtitle is string && data.subtitle.size() <= 160
+        && isValidSlidesList(data.slides, 40)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'preferredTheme', 'defaultTargetLang', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /services/{serviceId} {
+      allow get: if isValidId(serviceId) && isVerified() && existing().ownerId == request.auth.uid;
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(serviceId)
+        && isVerified()
+        && isValidServicePlan(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(serviceId)
+        && isVerified()
+        && existing().ownerId == request.auth.uid
+        && existing().status != 'completed'
+        && isValidServicePlan(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'dateLabel', 'targetEndTime', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['title', 'dateLabel', 'targetEndTime', 'status', 'updatedAt'])
+        );
+      allow delete: if isValidId(serviceId) && isVerified() && existing().ownerId == request.auth.uid;
+
+      match /segments/{segmentId} {
+        function parentServiceOwned() {
+          return exists(/databases/$(database)/documents/services/$(serviceId))
+            && get(/databases/$(database)/documents/services/$(serviceId)).data.ownerId == request.auth.uid;
+        }
+
+        allow get: if isValidId(serviceId) && isValidId(segmentId) && isVerified() && parentServiceOwned();
+        allow list: if isValidId(serviceId) && isVerified() && parentServiceOwned();
+        allow create: if isValidId(serviceId)
+          && isValidId(segmentId)
+          && isVerified()
+          && isValidServiceSegment(incoming(), serviceId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentServiceOwned();
+        allow update: if isValidId(serviceId)
+          && isValidId(segmentId)
+          && isVerified()
+          && existing().ownerId == request.auth.uid
+          && isValidServiceSegment(incoming(), serviceId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().serviceId == existing().serviceId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && parentServiceOwned()
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['orderIndex', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['actualDurationSec', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['plannedDurationSec', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['title', 'speaker', 'type', 'plannedDurationSec', 'actualDurationSec', 'stageNotes', 'slides', 'orderIndex', 'updatedAt'])
+          );
+        allow delete: if isValidId(serviceId)
+          && isValidId(segmentId)
+          && isVerified()
+          && existing().ownerId == request.auth.uid
+          && parentServiceOwned();
+      }
+    }
+
+    match /library/{itemId} {
+      allow get: if isValidId(itemId) && isVerified() && existing().ownerId == request.auth.uid;
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(itemId)
+        && isVerified()
+        && isValidLibraryItem(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(itemId)
+        && isVerified()
+        && existing().ownerId == request.auth.uid
+        && isValidLibraryItem(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['category', 'title', 'subtitle', 'slides', 'updatedAt']);
+      allow delete: if isValidId(itemId) && isVerified() && existing().ownerId == request.auth.uid;
+    }
+  }
+}

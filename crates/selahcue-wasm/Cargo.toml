@@ -1,0 +1,16 @@
+[package]
+name = "selahcue-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "WebAssembly bindings exposing selahcue-core Scripture parser, ASR normalizer, and cue search index"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+selahcue-core = { path = "../selahcue-core" }
+wasm-bindgen.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde-wasm-bindgen.workspace = true

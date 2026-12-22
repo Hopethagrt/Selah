@@ -1,0 +1,161 @@
+import { useEffect, useState } from 'react';
+import { Maximize2, Radio } from 'lucide-react';
+import type { ActiveProjectionPayload } from '../types';
+import { subscribeProjectionUpdates } from '../utils/projectionChannel';
+import { MediaProjectionSurface } from './MediaProjectionSurface';
+
+export function AudienceView() {
+  const [payload, setPayload] = useState<ActiveProjectionPayload | null>(null);
+
+  useEffect(() => {
+    return subscribeProjectionUpdates(setPayload);
+  }, []);
+
+  const toggleFullscreen = () => {
+    if (!document.fullscreenElement) {
+      void document.documentElement.requestFullscreen?.();
+    } else {
+      void document.exitFullscreen?.();
+    }
+  };
+
+  const screenMode = payload?.screenMode ?? 'live';
+  const layers = payload?.outputLayers;
+  const clearBg = Boolean(layers?.clearBackground);
+  const clearText = Boolean(layers?.clearSlideText);
+  const clearOverlays = Boolean(layers?.clearOverlays);
+  const effectiveMediaSync = payload?.mediaSync
+    ? {
+        ...payload.mediaSync,
+        muted: Boolean(payload.mediaSync.muted || layers?.audioMuted),
+      }
+    : undefined;
+  const slide = payload?.slide;
+  const hasVisualMedia =
+    !clearBg &&
+    screenMode === 'live' &&
+    slide?.mediaRef &&
+    (slide.mediaRef.kind === 'image' ||
+      slide.mediaRef.kind === 'video' ||
+      slide.mediaRef.kind === 'pdf');
+
+  return (
+    <div
+      className={`min-h-screen w-full text-[#F4F4F6] relative overflow-hidden flex flex-col justify-between select-none ${
+        screenMode === 'black' || clearBg ? 'bg-black' : 'bg-[#09090B]'
+      }`}
+    >
+      {/* Full-bleed projected visual media (Image / Video / PDF Canvas) */}
+      {hasVisualMedia && slide?.mediaRef && (
+        <div className="absolute inset-0 z-0 flex items-center justify-center bg-black">
+          <MediaProjectionSurface
+            mediaRef={slide.mediaRef}
+            mediaSync={effectiveMediaSync}
+            mode="audience"
+          />
+        </div>
+      )}
+
+      {/* Subtle sanctuary atmospheric backdrop */}
+      {screenMode !== 'black' && !clearBg && !hasVisualMedia && (
+        <div
+          className="pointer-events-none absolute inset-0 opacity-70"
+          style={{
+            background:
+              'radial-gradient(circle at 50% 35%, rgba(163, 230, 53, 0.08), rgba(15, 23, 42, 0.25) 45%, #09090B 80%)',
+          }}
+        />
+      )}
+
+      {/* Subtle corner controls visible on hover */}
+      <div
+        className={`relative z-20 flex items-center justify-between px-8 pt-6 transition-opacity duration-200 ${
+          screenMode === 'black' || hasVisualMedia
+            ? 'opacity-0 hover:opacity-100'
+            : 'opacity-20 hover:opacity-100'
+        }`}
+      >
+        <span className="text-xs font-medium tracking-wide text-[#8E8E98]">
+          SelahCue Audience Output
+        </span>
+        <button
+          type="button"
+          onClick={toggleFullscreen}
+          className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-white/10 bg-white/5 text-xs font-medium text-[#F4F4F6] hover:bg-white/10 transition-colors whitespace-nowrap shrink-0"
+        >
+          <Maximize2 className="w-3.5 h-3.5" />
+          Fullscreen
+        </button>
+      </div>
+
+      {/* Main Projection Stage */}
+      <main className="relative z-10 flex-1 flex items-center justify-center px-12 py-10">
+        {screenMode === 'black' ? (
+          <div className="flex-1 self-stretch w-full" aria-label="Screen blacked out" />
+        ) : screenMode === 'logo' ? (
+          <div className="text-center space-y-4 transition-opacity duration-300">
+            <div className="w-16 h-16 mx-auto rounded-2xl border border-white/15 bg-white/5 flex items-center justify-center">
+              <Radio className="w-8 h-8 text-[#A3E635]" />
+            </div>
+            <h1 className="text-4xl md:text-5xl font-semibold tracking-tight text-white">
+              {payload?.serviceTitle || 'Sunday Morning Gathering'}
+            </h1>
+            <p className="text-lg text-[#8E8E98]">Welcome to Worship</p>
+          </div>
+        ) : screenMode === 'clear' || clearText || !slide ? (
+          <div className="text-center text-[#8E8E98] text-sm">
+            {!payload ? 'Waiting for live cue from SelahCue booth...' : ''}
+          </div>
+        ) : hasVisualMedia ? (
+          <div className="flex-1 self-stretch w-full" aria-label={slide.mediaRef?.name} />
+        ) : slide.mediaRef ? (
+          <div className="max-w-3xl w-full flex items-center justify-center">
+            <MediaProjectionSurface
+              mediaRef={slide.mediaRef}
+              mediaSync={effectiveMediaSync}
+              mode="audience"
+            />
+          </div>
+        ) : (
+          <div
+            key={`${payload?.segmentId}-${slide.id}`}
+            className="max-w-5xl w-full text-center space-y-8 animate-[fadeIn_200ms_ease-out]"
+          >
+            {slide.heading && (
+              <p className="text-xl md:text-2xl font-medium text-[#A3E635] tracking-tight">
+                {slide.heading}
+              </p>
+            )}
+            <h1 className="text-4xl sm:text-5xl md:text-6xl font-semibold leading-[1.22] tracking-tight text-white whitespace-pre-line text-balance">
+              {slide.body}
+            </h1>
+            {slide.footer && (
+              <p className="text-base md:text-lg text-[#A1A1AA] font-normal">
+                {slide.footer}
+              </p>
+            )}
+          </div>
+        )}
+      </main>
+
+      {/* Optional Live Translated Captions Footer */}
+      <footer className="relative z-20 px-10 pb-8 min-h-[84px] flex items-end justify-center">
+        {!clearOverlays &&
+          payload?.showTranslatedCaptions &&
+          (payload.translatedCaption || payload.sourceCaption) &&
+          screenMode !== 'black' && (
+            <div className="max-w-4xl w-full rounded-2xl bg-black/75 backdrop-blur-md border border-white/10 px-6 py-4 text-center space-y-1">
+              {payload.translatedCaption && (
+                <p className="text-xl md:text-2xl font-medium text-white leading-snug">
+                  {payload.translatedCaption}
+                </p>
+              )}
+              {payload.sourceCaption && (
+                <p className="text-xs md:text-sm text-[#A1A1AA]">{payload.sourceCaption}</p>
+              )}
+            </div>
+          )}
+      </footer>
+    </div>
+  );
+}

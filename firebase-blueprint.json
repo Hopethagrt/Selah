@@ -1,0 +1,236 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private authenticated operator profile and workspace preferences.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "preferredTheme": {
+          "type": "string",
+          "enum": ["dark", "light"]
+        },
+        "defaultTargetLang": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 16
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "email",
+        "preferredTheme",
+        "defaultTargetLang",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ServicePlan": {
+      "title": "ServicePlan",
+      "description": "A scheduled worship or speaking service with target timing and status.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "dateLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "targetEndTime": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "live", "completed"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "dateLabel",
+        "targetEndTime",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ServiceSegment": {
+      "title": "ServiceSegment",
+      "description": "Individual run-of-show segment belonging to a service plan.",
+      "type": "object",
+      "properties": {
+        "serviceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orderIndex": {
+          "type": "integer"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["scripture", "lyrics", "slide", "sermon", "announcement"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "speaker": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "plannedDurationSec": {
+          "type": "integer"
+        },
+        "actualDurationSec": {
+          "type": "integer"
+        },
+        "stageNotes": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "slides": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "serviceId",
+        "ownerId",
+        "orderIndex",
+        "type",
+        "title",
+        "speaker",
+        "plannedDurationSec",
+        "actualDurationSec",
+        "stageNotes",
+        "slides",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LibraryItem": {
+      "title": "LibraryItem",
+      "description": "Reusable song lyrics, Scripture passage pack, or sermon slide deck.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["song", "scripture", "deck"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "subtitle": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "slides": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "category",
+        "title",
+        "subtitle",
+        "slides",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private operator profile and booth preferences."
+    },
+    "/services/{serviceId}": {
+      "schema": { "$ref": "#/entities/ServicePlan" },
+      "description": "Service plans owned by an authenticated user."
+    },
+    "/services/{serviceId}/segments/{segmentId}": {
+      "schema": { "$ref": "#/entities/ServiceSegment" },
+      "description": "Run-of-show segments belonging to a parent service plan."
+    },
+    "/library/{itemId}": {
+      "schema": { "$ref": "#/entities/LibraryItem" },
+      "description": "Reusable songs, Scripture packs, and slide decks owned by a user."
+    }
+  }
+}
