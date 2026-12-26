@@ -88,10 +88,11 @@ export function StageMonitorView() {
           <button
             type="button"
             onClick={toggleFullscreen}
-            className="px-3 py-2 rounded-lg border border-[#242429] bg-[#151518] text-xs font-medium text-white hover:bg-[#1C1C21] transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            title="Toggle fullscreen"
+            aria-label="Toggle fullscreen"
+            className="p-2 rounded-lg border border-[#242429] bg-[#151518] text-white hover:bg-[#1C1C21] transition-colors inline-flex items-center justify-center shrink-0"
           >
-            <Maximize2 className="w-3.5 h-3.5" />
-            Fullscreen
+            <Maximize2 className="w-4 h-4" />
           </button>
         </div>
       </header>
@@ -106,11 +107,35 @@ export function StageMonitorView() {
         collapseBelow="md"
         className="flex-1 min-h-0 items-stretch"
         first={
-          <section className="h-full rounded-2xl border border-[#242429] bg-[#151518] p-8 flex flex-col justify-between">
-            <div className="flex items-center justify-between text-xs text-[#8E8E98]">
+          <section className="h-full rounded-2xl border border-[#242429] bg-[#151518] p-8 flex flex-col justify-between relative overflow-hidden">
+            {!payload?.outputLayers?.clearBackground &&
+              payload?.backgroundMedia?.kind === 'image' &&
+              !(payload?.monitorPreview ? payload.monitorPreview.slide.mediaRef : payload?.slide?.mediaRef) && (
+                <div className="pointer-events-none absolute inset-0 z-0 overflow-hidden bg-black">
+                  <MediaProjectionSurface
+                    mediaRef={payload.backgroundMedia}
+                    mode="monitor"
+                    aspectFitMode="cover"
+                  />
+                  <div
+                    className="absolute inset-0 bg-black"
+                    style={{ opacity: payload.backgroundOverlayOpacity ?? 0.45 }}
+                  />
+                </div>
+              )}
+
+            <div className="relative z-10 flex items-center justify-between text-xs text-[#8E8E98]">
               <span>
-                Current on Audience Screen · Slide {(payload?.slideIndex ?? 0) + 1} of{' '}
-                {payload?.totalSlides ?? 1}
+                {payload?.monitorPreview ? (
+                  <>
+                    Monitor Preview · <span className="text-[#A3E635]">{payload.monitorPreview.title}</span>
+                  </>
+                ) : (
+                  <>
+                    Current on Audience Screen · Slide {(payload?.slideIndex ?? 0) + 1} of{' '}
+                    {payload?.totalSlides ?? 1}
+                  </>
+                )}
               </span>
               <span className="inline-flex items-center gap-2 font-medium">
                 {payload?.outputLayers?.outputLocked && (
@@ -126,45 +151,60 @@ export function StageMonitorView() {
                   <span className="text-rose-400">Muted ·</span>
                 )}
                 <span className="uppercase tracking-wide text-[#A3E635]">
-                  {payload?.screenMode === 'live' ? 'Live Output' : payload?.screenMode ?? 'Standby'}
+                  {payload?.monitorPreview
+                    ? 'Preview'
+                    : payload?.screenMode === 'live'
+                      ? 'Live Output'
+                      : payload?.screenMode ?? 'Standby'}
                 </span>
               </span>
             </div>
 
-            <div className="my-auto py-4 space-y-4 flex-1 min-h-0 flex flex-col justify-center">
-              {payload?.slide?.mediaRef ? (
-                <div className="flex-1 min-h-[200px] w-full flex flex-col gap-2 overflow-hidden">
-                  <p className="text-sm font-medium text-[#A3E635] truncate">
-                    {payload.slide.mediaRef.name}
-                    {payload.slide.mediaRef.kind === 'pdf' && payload.slide.mediaRef.pdfPage
-                      ? ` · Page ${payload.slide.mediaRef.pdfPage}${
-                          payload.slide.mediaRef.pdfTotalPages
-                            ? ` of ${payload.slide.mediaRef.pdfTotalPages}`
-                            : ''
-                        }`
-                      : ''}
-                  </p>
-                  <div className="flex-1 min-h-0 rounded-xl overflow-hidden bg-black border border-[#242429]">
-                    <MediaProjectionSurface
-                      mediaRef={payload.slide.mediaRef}
-                      mediaSync={payload.mediaSync}
-                      mode="monitor"
-                    />
-                  </div>
-                </div>
-              ) : payload?.slide ? (
-                <>
-                  <p className="text-lg font-medium text-[#A3E635]">{payload.slide.heading}</p>
-                  <p className="text-3xl md:text-4xl font-semibold text-white leading-snug whitespace-pre-line">
-                    {payload.slide.body}
-                  </p>
-                  {payload.slide.footer && (
-                    <p className="text-sm text-[#8E8E98]">{payload.slide.footer}</p>
-                  )}
-                </>
-              ) : (
-                <p className="text-xl text-[#8E8E98]">No slide currently projected.</p>
-              )}
+            <div className="relative z-10 my-auto py-4 space-y-4 flex-1 min-h-0 flex flex-col justify-center">
+              {(() => {
+                const displaySlide = payload?.monitorPreview?.slide ?? payload?.slide ?? null;
+                if (displaySlide?.mediaRef) {
+                  return (
+                    <div className="flex-1 min-h-[200px] w-full flex flex-col gap-2 overflow-hidden">
+                      <p className="text-sm font-medium text-[#A3E635] truncate">
+                        {displaySlide.mediaRef.name}
+                        {displaySlide.mediaRef.kind === 'pdf' && displaySlide.mediaRef.pdfPage
+                          ? ` · Page ${displaySlide.mediaRef.pdfPage}${
+                              displaySlide.mediaRef.pdfTotalPages
+                                ? ` of ${displaySlide.mediaRef.pdfTotalPages}`
+                                : ''
+                            }`
+                          : ''}
+                      </p>
+                      <div className="flex-1 min-h-0 rounded-xl overflow-hidden bg-black border border-[#242429]">
+                        <MediaProjectionSurface
+                          mediaRef={displaySlide.mediaRef}
+                          mediaSync={payload?.mediaSync}
+                          mode="monitor"
+                        />
+                      </div>
+                    </div>
+                  );
+                }
+                if (displaySlide) {
+                  return (
+                    <>
+                      <p className="text-lg font-medium text-[#A3E635] drop-shadow-[0_1px_8px_rgba(0,0,0,0.75)]">
+                        {displaySlide.heading}
+                      </p>
+                      <p className="text-3xl md:text-4xl font-semibold text-white leading-snug whitespace-pre-line drop-shadow-[0_2px_12px_rgba(0,0,0,0.85)]">
+                        {displaySlide.body}
+                      </p>
+                      {displaySlide.footer && (
+                        <p className="text-sm text-[#D4D4D8] drop-shadow-[0_1px_6px_rgba(0,0,0,0.75)]">
+                          {displaySlide.footer}
+                        </p>
+                      )}
+                    </>
+                  );
+                }
+                return <p className="text-xl text-[#8E8E98]">No slide currently projected.</p>;
+              })()}
             </div>
           </section>
         }

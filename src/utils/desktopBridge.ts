@@ -1,16 +1,37 @@
-import type { MediaFileKind, SlideItem } from '../types';
+import type {
+  DisplayConnectorType,
+  DisplayModeInfo,
+  DisplayOrientation,
+  DisplayTopology,
+  MediaFileKind,
+  SlideItem,
+} from '../types';
+import { computeAspectRatioLabel } from './displayManager';
 import { classifyMediaFile, formatBytes, stripFileExtension } from './mediaStore';
 import type { ShortcutActionId } from './shortcuts';
 
 export interface DesktopMonitorInfo {
+  id: string;
   index: number;
   name: string;
+  friendlyName: string;
+  connectorType: DisplayConnectorType;
   x: number;
   y: number;
   width: number;
   height: number;
+  refreshRateHz: number;
   scaleFactor: number;
+  orientation: DisplayOrientation;
+  aspectRatioLabel: string;
   isPrimary: boolean;
+  isMirrored: boolean;
+  availableModes: DisplayModeInfo[];
+}
+
+export interface DisplayTopologyPayload {
+  topology: DisplayTopology;
+  monitors: DesktopMonitorInfo[];
 }
 
 export interface MountedLocalFolder {
@@ -65,9 +86,102 @@ async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Prom
   return internals.invoke<T>(cmd, args);
 }
 
+function inferTopology(monitors: DesktopMonitorInfo[]): DisplayTopology {
+  if (monitors.length <= 1) return 'single';
+  if (monitors.some((m) => m.isMirrored)) return 'mirrored';
+  return 'extended';
+}
+
+function normalizeMonitor(raw: Partial<DesktopMonitorInfo>, idx: number): DesktopMonitorInfo {
+  const width = Math.max(0, Math.round(raw.width ?? 1920));
+  const height = Math.max(0, Math.round(raw.height ?? 1080));
+  const isPrimary = Boolean(raw.isPrimary ?? idx === 0);
+  const name = raw.name || `Display ${idx + 1}`;
+  const orientation: DisplayOrientation =
+    raw.orientation || (height > width ? 'portrait' : 'landscape');
+  const refreshRateHz = raw.refreshRateHz && raw.refreshRateHz > 0 ? raw.refreshRateHz : 60;
+  return {
+    id: raw.id || `display-${idx}-${raw.x ?? 0}-${raw.y ?? 0}`,
+    index: raw.index ?? idx,
+    name,
+    friendlyName: raw.friendlyName || name,
+    connectorType: raw.connectorType || (isPrimary ? 'internal' : 'unknown'),
+    x: raw.x ?? 0,
+    y: raw.y ?? 0,
+    width,
+    height,
+    refreshRateHz,
+    scaleFactor: raw.scaleFactor && raw.scaleFactor > 0 ? raw.scaleFactor : 1,
+    orientation,
+    aspectRatioLabel: raw.aspectRatioLabel || computeAspectRatioLabel(width, height),
+    isPrimary,
+    isMirrored: Boolean(raw.isMirrored),
+    availableModes:
+      raw.availableModes && raw.availableModes.length > 0
+        ? raw.availableModes
+        : [{ width, height, refreshRateHz }],
+  };
+}
+
+interface BrowserScreenEntry {
+  label?: string;
+  availLeft?: number;
+  availTop?: number;
+  left?: number;
+  top?: number;
+  width?: number;
+  height?: number;
+  availWidth?: number;
+  availHeight?: number;
+  devicePixelRatio?: number;
+  isPrimary?: boolean;
+  isInternal?: boolean;
+  orientation?: { type?: string };
+}
+
+function mapBrowserScreenToMonitor(s: BrowserScreenEntry, idx: number): DesktopMonitorInfo {
+  const width = s.width ?? s.availWidth ?? window.screen?.width ?? 1920;
+  const height = s.height ?? s.availHeight ?? window.screen?.height ?? 1080;
+  const isPrimary = Boolean(s.isPrimary ?? idx === 0);
+  const rawLabel = s.label?.trim() || (isPrimary ? 'Primary Display' : `External Display ${idx + 1}`);
+  const lower = rawLabel.toLowerCase();
+  let connectorType: DisplayConnectorType = s.isInternal || isPrimary ? 'internal' : 'unknown';
+  if (/hdmi/.test(lower)) connectorType = 'hdmi';
+  else if (/displayport|\bdp\b/.test(lower)) connectorType = 'displayport';
+  else if (/usb-c|type-c|thunderbolt/.test(lower)) connectorType = 'usbc';
+  else if (/vga/.test(lower)) connectorType = 'vga';
+  else if (/miracast|airplay|cast|wireless/.test(lower)) connectorType = 'wireless';
+
+  let orientation: DisplayOrientation = height > width ? 'portrait' : 'landscape';
+  if (s.orientation?.type === 'portrait-primary') orientation = 'portrait';
+  else if (s.orientation?.type === 'portrait-secondary') orientation = 'portrait-flipped';
+  else if (s.orientation?.type === 'landscape-secondary') orientation = 'landscape-flipped';
+
+  return normalizeMonitor(
+    {
+      id: `web-${idx}-${s.left ?? s.availLeft ?? 0}-${s.top ?? s.availTop ?? 0}-${rawLabel}`,
+      index: idx,
+      name: `DISPLAY${idx + 1}`,
+      friendlyName: rawLabel,
+      connectorType,
+      x: s.left ?? s.availLeft ?? 0,
+      y: s.top ?? s.availTop ?? 0,
+      width,
+      height,
+      refreshRateHz: 60,
+      scaleFactor: s.devicePixelRatio ?? window.devicePixelRatio ?? 1,
+      orientation,
+      isPrimary,
+      isMirrored: false,
+    },
+    idx,
+  );
+}
+
 export async function getDesktopRuntimeInfo(): Promise<{
   desktop: boolean;
   platform: string;
+  topology: DisplayTopology;
   monitors: DesktopMonitorInfo[];
 }> {
   if (isTauriDesktop()) {
@@ -75,9 +189,16 @@ export async function getDesktopRuntimeInfo(): Promise<{
       const info = await tauriInvoke<{
         desktop: boolean;
         platform: string;
-        monitors: DesktopMonitorInfo[];
+        topology?: DisplayTopology;
+        monitors: Partial<DesktopMonitorInfo>[];
       }>('get_desktop_info');
-      return info;
+      const monitors = (info.monitors ?? []).map(normalizeMonitor);
+      return {
+        desktop: true,
+        platform: info.platform,
+        topology: info.topology || inferTopology(monitors),
+        monitors,
+      };
     } catch {
       // Fallback below
     }
@@ -87,17 +208,7 @@ export async function getDesktopRuntimeInfo(): Promise<{
   const monitors: DesktopMonitorInfo[] = [];
   if (typeof window !== 'undefined') {
     const winWithScreens = window as unknown as {
-      getScreenDetails?: () => Promise<{
-        screens: Array<{
-          label?: string;
-          availLeft: number;
-          availTop: number;
-          availWidth: number;
-          availHeight: number;
-          devicePixelRatio?: number;
-          isPrimary?: boolean;
-        }>;
-      }>;
+      getScreenDetails?: () => Promise<{ screens: BrowserScreenEntry[] }>;
     };
     if (typeof winWithScreens.getScreenDetails === 'function') {
       try {
@@ -105,16 +216,7 @@ export async function getDesktopRuntimeInfo(): Promise<{
         if (!perm || perm.state === 'granted') {
           const details = await winWithScreens.getScreenDetails();
           details.screens.forEach((s, idx) => {
-            monitors.push({
-              index: idx,
-              name: s.label || `Display ${idx + 1}`,
-              x: s.availLeft,
-              y: s.availTop,
-              width: s.availWidth,
-              height: s.availHeight,
-              scaleFactor: s.devicePixelRatio ?? 1,
-              isPrimary: Boolean(s.isPrimary ?? idx === 0),
-            });
+            monitors.push(mapBrowserScreenToMonitor(s, idx));
           });
         }
       } catch {
@@ -122,86 +224,300 @@ export async function getDesktopRuntimeInfo(): Promise<{
       }
     }
     if (monitors.length === 0 && window.screen) {
-      monitors.push({
-        index: 0,
-        name: 'Primary Display',
-        x: 0,
-        y: 0,
-        width: window.screen.width,
-        height: window.screen.height,
-        scaleFactor: window.devicePixelRatio || 1,
-        isPrimary: true,
-      });
+      monitors.push(
+        normalizeMonitor(
+          {
+            id: 'web-primary-0',
+            index: 0,
+            name: 'DISPLAY1',
+            friendlyName: 'Primary Display',
+            connectorType: 'internal',
+            x: 0,
+            y: 0,
+            width: window.screen.width,
+            height: window.screen.height,
+            refreshRateHz: 60,
+            scaleFactor: window.devicePixelRatio || 1,
+            orientation: window.screen.height > window.screen.width ? 'portrait' : 'landscape',
+            isPrimary: true,
+            isMirrored: false,
+          },
+          0,
+        ),
+      );
+    }
+  }
+
+  // Mark overlapping browser coordinates as mirrored
+  for (let i = 0; i < monitors.length; i++) {
+    for (let j = i + 1; j < monitors.length; j++) {
+      if (monitors[i].x === monitors[j].x && monitors[i].y === monitors[j].y) {
+        monitors[i].isMirrored = true;
+        monitors[j].isMirrored = true;
+      }
     }
   }
 
   return {
     desktop: false,
     platform: typeof navigator !== 'undefined' ? navigator.platform : 'web',
+    topology: inferTopology(monitors),
     monitors,
   };
+}
+
+export async function getDisplayTopology(): Promise<DisplayTopologyPayload> {
+  if (isTauriDesktop()) {
+    try {
+      const payload = await tauriInvoke<{
+        topology?: DisplayTopology;
+        monitors: Partial<DesktopMonitorInfo>[];
+      }>('get_display_topology');
+      const monitors = (payload.monitors ?? []).map(normalizeMonitor);
+      return {
+        topology: payload.topology || inferTopology(monitors),
+        monitors,
+      };
+    } catch {
+      const list = await tauriInvoke<Partial<DesktopMonitorInfo>[]>('list_monitors').catch(() => []);
+      const monitors = list.map(normalizeMonitor);
+      return { topology: inferTopology(monitors), monitors };
+    }
+  }
+  const info = await getDesktopRuntimeInfo();
+  return { topology: info.topology, monitors: info.monitors };
 }
 
 export async function requestDisplayPermissionAndList(): Promise<DesktopMonitorInfo[]> {
   if (isTauriDesktop()) {
-    return tauriInvoke<DesktopMonitorInfo[]>('list_monitors');
+    const list = await tauriInvoke<Partial<DesktopMonitorInfo>[]>('list_monitors');
+    return list.map(normalizeMonitor);
   }
   const winWithScreens = window as unknown as {
-    getScreenDetails?: () => Promise<{
-      screens: Array<{
-        label?: string;
-        availLeft: number;
-        availTop: number;
-        availWidth: number;
-        availHeight: number;
-        devicePixelRatio?: number;
-        isPrimary?: boolean;
-      }>;
-    }>;
+    getScreenDetails?: () => Promise<{ screens: BrowserScreenEntry[] }>;
   };
   if (typeof winWithScreens.getScreenDetails === 'function') {
     const details = await winWithScreens.getScreenDetails();
-    return details.screens.map((s, idx) => ({
-      index: idx,
-      name: s.label || `Display ${idx + 1}`,
-      x: s.availLeft,
-      y: s.availTop,
-      width: s.availWidth,
-      height: s.availHeight,
-      scaleFactor: s.devicePixelRatio ?? 1,
-      isPrimary: Boolean(s.isPrimary ?? idx === 0),
-    }));
+    const monitors = details.screens.map(mapBrowserScreenToMonitor);
+    for (let i = 0; i < monitors.length; i++) {
+      for (let j = i + 1; j < monitors.length; j++) {
+        if (monitors[i].x === monitors[j].x && monitors[i].y === monitors[j].y) {
+          monitors[i].isMirrored = true;
+          monitors[j].isMirrored = true;
+        }
+      }
+    }
+    return monitors;
   }
   return (await getDesktopRuntimeInfo()).monitors;
 }
 
+export function subscribeDisplaysChanged(
+  onChange: (payload: DisplayTopologyPayload) => void,
+): () => void {
+  let active = true;
+  let unlistenId: number | null = null;
+  let lastSig = '';
+  const internals = getTauriInternals();
+
+  const emitIfChanged = (payload: DisplayTopologyPayload) => {
+    if (!active) return;
+    const sig = JSON.stringify({
+      topology: payload.topology,
+      monitors: payload.monitors.map((m) => [m.id, m.x, m.y, m.width, m.height, m.refreshRateHz, m.isPrimary, m.isMirrored, m.connectorType]),
+    });
+    if (sig !== lastSig) {
+      lastSig = sig;
+      onChange(payload);
+    }
+  };
+
+  // 1. Native Win32 WM_DISPLAYCHANGE / Tauri hot-plug event
+  if (internals) {
+    try {
+      const callbackId = internals.transformCallback((event: unknown) => {
+        if (!active) return;
+        const raw = (event as { payload?: { topology?: DisplayTopology; monitors?: Partial<DesktopMonitorInfo>[] } })?.payload;
+        if (raw?.monitors) {
+          const monitors = raw.monitors.map(normalizeMonitor);
+          emitIfChanged({
+            topology: raw.topology || inferTopology(monitors),
+            monitors,
+          });
+        }
+      });
+      void internals
+        .invoke<number>('plugin:event|listen', {
+          event: 'selahcue://displays-changed',
+          target: { kind: 'Any' },
+          handler: callbackId,
+        })
+        .then((id) => {
+          if (!active) {
+            void internals.invoke('plugin:event|unlisten', {
+              event: 'selahcue://displays-changed',
+              eventId: id,
+            });
+          } else {
+            unlistenId = id;
+          }
+        })
+        .catch(() => {});
+    } catch {
+      // Ignore if plugin:event unavailable
+    }
+  }
+
+  // 2. Browser screenschange event + periodic polling fallback (4s)
+  let screenDetailsCleanup: (() => void) | null = null;
+  if (typeof window !== 'undefined') {
+    const winWithScreens = window as unknown as {
+      getScreenDetails?: () => Promise<{
+        screens: BrowserScreenEntry[];
+        addEventListener?: (name: string, fn: () => void) => void;
+        removeEventListener?: (name: string, fn: () => void) => void;
+      }>;
+    };
+    if (!internals && typeof winWithScreens.getScreenDetails === 'function') {
+      void navigator.permissions
+        ?.query?.({ name: 'window-management' as PermissionName })
+        .then(async (perm) => {
+          if (!active || (perm && perm.state !== 'granted')) return;
+          try {
+            const details = await winWithScreens.getScreenDetails!();
+            const onScreensChange = () => {
+              void getDisplayTopology().then(emitIfChanged).catch(() => {});
+            };
+            details.addEventListener?.('screenschange', onScreensChange);
+            screenDetailsCleanup = () => {
+              details.removeEventListener?.('screenschange', onScreensChange);
+            };
+          } catch {
+            // Ignore permission issues
+          }
+        })
+        .catch(() => {});
+    }
+  }
+
+  const pollId =
+    typeof window !== 'undefined'
+      ? window.setInterval(() => {
+          void getDisplayTopology().then(emitIfChanged).catch(() => {});
+        }, 4000)
+      : null;
+
+  return () => {
+    active = false;
+    if (pollId !== null) window.clearInterval(pollId);
+    screenDetailsCleanup?.();
+    if (internals && unlistenId !== null) {
+      void internals
+        .invoke('plugin:event|unlisten', {
+          event: 'selahcue://displays-changed',
+          eventId: unlistenId,
+        })
+        .catch(() => {});
+    }
+  };
+}
+
 export async function openProjectionDisplays(
   target: 'audience' | 'stage' | 'both',
-): Promise<{ placed: boolean; monitors: DesktopMonitorInfo[]; note: string }> {
+  options?: { displayId?: string | null; fullscreen?: boolean },
+): Promise<{
+  placed: boolean;
+  topology: DisplayTopology;
+  monitors: DesktopMonitorInfo[];
+  note: string;
+}> {
   if (isTauriDesktop()) {
-    const monitors = await tauriInvoke<DesktopMonitorInfo[]>('open_projection_displays', { target });
-    const externals = monitors.filter((m) => !m.isPrimary);
+    const res = await tauriInvoke<{
+      topology?: DisplayTopology;
+      monitors?: Partial<DesktopMonitorInfo>[];
+    }>('open_projection_displays', {
+      target,
+      displayId: options?.displayId ?? null,
+      fullscreen: typeof options?.fullscreen === 'boolean' ? options.fullscreen : null,
+    });
+    const monitors = (res?.monitors ?? []).map(normalizeMonitor);
+    const chosen = options?.displayId
+      ? monitors.find((m) => m.id === options.displayId || m.name === options.displayId)
+      : monitors.find((m) => !m.isPrimary);
     return {
       placed: true,
+      topology: res?.topology || inferTopology(monitors),
       monitors,
-      note:
-        externals.length > 0
-          ? `Placed ${target === 'both' ? 'Audience & Stage' : target} onto ${externals.map((e) => e.name).join(' / ')}`
-          : `Opened ${target === 'both' ? 'Audience & Stage' : target} window`,
+      note: chosen
+        ? `Projecting ${target === 'both' ? 'Audience & Stage' : target} on ${chosen.friendlyName} (${chosen.width}×${chosen.height})`
+        : `Opened ${target === 'both' ? 'Audience & Stage' : target} projection window`,
     };
   }
 
-  // Browser / PWA Window Management check
+  // Browser / PWA Window Management check (native window placement happens in Tauri desktop)
   const monitors = await requestDisplayPermissionAndList().catch(() => []);
+  const chosen = options?.displayId
+    ? monitors.find((m) => m.id === options.displayId || m.name === options.displayId)
+    : monitors.find((m) => !m.isPrimary);
   const externals = monitors.filter((m) => !m.isPrimary);
+
   return {
     placed: false,
+    topology: inferTopology(monitors),
     monitors,
     note:
-      externals.length > 0
-        ? `Detected ${externals.length} external display(s) (${externals.map((e) => e.name).join(', ')}). Open Stage/Audience links onto those screens.`
-        : 'Only 1 browser screen detected. Use the Stage / Audience header links to open projection views.',
+      chosen && !chosen.isPrimary
+        ? `Ready for ${chosen.friendlyName} (${chosen.width}×${chosen.height}). Open Audience view in a new tab and drag it onto that screen, then press F for fullscreen.`
+        : externals.length > 0
+          ? `Detected ${externals.length} external display(s) (${externals.map((e) => e.friendlyName).join(', ')}).`
+          : 'Only 1 browser screen detected. Use Open Audience View to launch projection.',
   };
+}
+
+export async function setProjectionWindowFullscreen(
+  label: 'audience' | 'stage',
+  fullscreen: boolean,
+): Promise<boolean> {
+  if (!isTauriDesktop()) return false;
+  try {
+    return await tauriInvoke<boolean>('set_projection_window_fullscreen', { label, fullscreen });
+  } catch {
+    return false;
+  }
+}
+
+export async function closeProjectionDisplay(
+  target: 'audience' | 'stage' | 'both',
+): Promise<boolean> {
+  if (!isTauriDesktop()) return false;
+  try {
+    return await tauriInvoke<boolean>('close_projection_display', { target });
+  } catch {
+    return false;
+  }
+}
+
+export async function openWindowsDisplaySettings(
+  section: 'display' | 'cast',
+): Promise<{ ok: boolean; error?: string }> {
+  if (!isTauriDesktop()) {
+    return {
+      ok: false,
+      error:
+        section === 'cast'
+          ? 'Press Win + K on Windows to open the Wireless Cast panel.'
+          : 'Open Windows Display Settings to switch between Extend and Duplicate.',
+    };
+  }
+  try {
+    await tauriInvoke('open_windows_settings', { section });
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to open Windows settings.',
+    };
+  }
 }
 
 export async function registerDesktopGlobalHotkeys(

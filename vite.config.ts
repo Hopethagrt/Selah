@@ -22,10 +22,10 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'SelahCue — Offline Service Cueing & Projection',
+          name: 'SelahCue – AI Church Projection & Bible Cueing Software',
           short_name: 'SelahCue',
           description:
-            'Offline-ready church presentation desk with real-time Vosk transcription, SQLite Bible search, and instant Stage & Audience projection.',
+            'Church presentation and projection software with AI Scripture and lyric cueing, offline Bible projection, live speech translation captions, and stage sync.',
           theme_color: '#0D0D0F',
           background_color: '#0D0D0F',
           display: 'standalone',
@@ -55,9 +55,22 @@ export default defineConfig(() => {
         workbox: {
           maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          globIgnores: ['**/trailer.mp4', '**/bibles/*.json', '**/models/**'],
+          globIgnores: [
+            '**/trailer.mp4',
+            '**/bibles/*.json',
+            '**/models/**',
+            '**/assets/aistudio/**',
+            '**/google*.html',
+          ],
           navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/api\//, /^\/ws\//],
+          navigateFallbackDenylist: [
+            /^\/api\//,
+            /^\/ws\//,
+            /^\/robots\.txt$/,
+            /^\/sitemap\.xml$/,
+            /^\/og-image\./,
+            /^\/google[a-z0-9]+\.html$/i,
+          ],
           runtimeCaching: [
             {
               urlPattern: ({url}) =>
@@ -98,20 +111,6 @@ export default defineConfig(() => {
                 cacheName: 'gstatic-fonts-cache',
                 expiration: {
                   maxEntries: 16,
-                  maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-            {
-              urlPattern: /^https:\/\/ccoreilly\.github\.io\/vosk-browser\/models\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'selahcue-vosk-models-v1',
-                expiration: {
-                  maxEntries: 4,
                   maxAgeSeconds: 60 * 60 * 24 * 365,
                 },
                 cacheableResponse: {

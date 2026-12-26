@@ -1,6 +1,8 @@
 import 'dotenv/config';
 import express from 'express';
+import fs from 'fs';
 import http from 'http';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -41,8 +43,344 @@ const liveAi = new GoogleGenAI({
 const app = express();
 app.use(express.json({ limit: '25mb' }));
 
-// In-memory embedding cache keyed by item id + content hash
+const DEFAULT_PUBLIC_URL =
+  'https://ais-pre-57by5lf4brp6ens4clhe5t-398473369102.europe-west2.run.app';
+const SITEMAP_LASTMOD = '2026-12-25';
+
+function getPublicBaseUrl(): string {
+  const configured = (process.env.APP_URL || '').trim();
+  if (!configured) return DEFAULT_PUBLIC_URL;
+  try {
+    const parsed = new URL(configured);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return DEFAULT_PUBLIC_URL;
+    }
+    return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '');
+  } catch {
+    return DEFAULT_PUBLIC_URL;
+  }
+}
+
+function escapeXml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+// Prevent search engines from indexing secondary live projection/monitor routes
+app.use(['/audience', '/stage', '/remote'], (_req, res, next) => {
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+  next();
+});
+
+app.get('/robots.txt', (_req, res) => {
+  const baseUrl = getPublicBaseUrl();
+  res.type('text/plain; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  res.send(
+    [
+      'User-agent: *',
+      'Allow: /',
+      'Disallow: /api/',
+      'Disallow: /audience',
+      'Disallow: /stage',
+      'Disallow: /remote',
+      '',
+      `Sitemap: ${baseUrl}/sitemap.xml`,
+      '',
+    ].join('\n'),
+  );
+});
+
+app.get('/sitemap.xml', (_req, res) => {
+  const baseUrl = escapeXml(getPublicBaseUrl());
+  res.type('application/xml; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  res.send(
+    [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+      '  <url>',
+      `    <loc>${baseUrl}/</loc>`,
+      `    <lastmod>${SITEMAP_LASTMOD}</lastmod>`,
+      '    <changefreq>weekly</changefreq>',
+      '    <priority>1.0</priority>',
+      '  </url>',
+      '</urlset>',
+      '',
+    ].join('\n'),
+  );
+});
+
+app.get('/googleb1aee6d7fe63934c.html', (_req, res) => {
+  res.type('text/html; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.send('google-site-verification: googleb1aee6d7fe63934c.html');
+});
+
+const VOSK_UPSTREAM_URL =
+  'https://ccoreilly.github.io/vosk-browser/models/vosk-model-small-en-us-0.15.tar.gz';
+const VOSK_DISK_CACHE_PATH = path.join(
+  os.tmpdir(),
+  'selahcue-vosk-model-small-en-us-0.15.tar.gz',
+);
+const VOSK_MIN_BYTES = 10_000_000;
+const VOSK_EXPECTED_BYTES = 41_184_862;
+const VOSK_CHUNK_BYTES = 4 * 1024 * 1024; // 4 MiB slices stay well below Cloud Run 32 MiB HTTP/1 limit
+let voskDiskCachePromise: Promise<string> | null = null;
+const voskProgress: {
+  downloadedBytes: number;
+  totalBytes: number;
+  lastError: string | null;
+} = {
+  downloadedBytes: 0,
+  totalBytes: VOSK_EXPECTED_BYTES,
+  lastError: null,
+};
+
+function getCachedVoskStat(): fs.Stats | null {
+  if (!fs.existsSync(VOSK_DISK_CACHE_PATH)) return null;
+  try {
+    const stat = fs.statSync(VOSK_DISK_CACHE_PATH);
+    if (stat.size >= VOSK_MIN_BYTES) {
+      voskProgress.downloadedBytes = stat.size;
+      voskProgress.totalBytes = stat.size;
+      voskProgress.lastError = null;
+      return stat;
+    }
+  } catch {
+    // Re-download
+  }
+  return null;
+}
+
+async function downloadVoskToPartFile(partPath: string): Promise<number> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 120_000);
+  try {
+    const upstream = await fetch(VOSK_UPSTREAM_URL, {
+      signal: controller.signal,
+      headers: { 'User-Agent': 'SelahCue-Server/1.0' },
+    });
+    if (!upstream.ok || !upstream.body) {
+      throw new Error(`Upstream Vosk model returned HTTP ${upstream.status}`);
+    }
+    const headerLen = Number(upstream.headers.get('content-length') || 0);
+    if (Number.isFinite(headerLen) && headerLen >= VOSK_MIN_BYTES) {
+      voskProgress.totalBytes = headerLen;
+    }
+    voskProgress.downloadedBytes = 0;
+
+    const writer = fs.createWriteStream(partPath);
+    const reader = upstream.body.getReader();
+    let written = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && value.byteLength > 0) {
+          written += value.byteLength;
+          voskProgress.downloadedBytes = written;
+          if (!writer.write(value)) {
+            await new Promise<void>((resolve, reject) => {
+              writer.once('drain', resolve);
+              writer.once('error', reject);
+            });
+          }
+        }
+      }
+      await new Promise<void>((resolve, reject) => {
+        writer.end(() => resolve());
+        writer.once('error', reject);
+      });
+    } catch (err) {
+      writer.destroy();
+      try {
+        if (fs.existsSync(partPath)) fs.unlinkSync(partPath);
+      } catch {
+        // Ignore cleanup error
+      }
+      throw err;
+    }
+    if (written < VOSK_MIN_BYTES) {
+      try {
+        if (fs.existsSync(partPath)) fs.unlinkSync(partPath);
+      } catch {
+        // Ignore cleanup error
+      }
+      throw new Error(`Downloaded Vosk model was incomplete (${written} bytes).`);
+    }
+    return written;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function ensureVoskModelOnDisk(): Promise<string> {
+  if (getCachedVoskStat()) {
+    return Promise.resolve(VOSK_DISK_CACHE_PATH);
+  }
+  if (voskDiskCachePromise) return voskDiskCachePromise;
+
+  const partPath = `${VOSK_DISK_CACHE_PATH}.${process.pid}.${Date.now()}.part`;
+  voskProgress.lastError = null;
+  voskDiskCachePromise = (async () => {
+    try {
+      let lastErr: unknown = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const written = await downloadVoskToPartFile(partPath);
+          fs.renameSync(partPath, VOSK_DISK_CACHE_PATH);
+          voskProgress.downloadedBytes = written;
+          voskProgress.totalBytes = written;
+          voskProgress.lastError = null;
+          return VOSK_DISK_CACHE_PATH;
+        } catch (err) {
+          lastErr = err;
+          if (attempt === 0) {
+            await new Promise((r) => setTimeout(r, 800));
+          }
+        }
+      }
+      throw lastErr;
+    } catch (err) {
+      voskProgress.lastError =
+        err instanceof Error ? err.message : 'Unable to fetch Vosk speech model.';
+      throw err;
+    } finally {
+      voskDiskCachePromise = null;
+    }
+  })();
+
+  return voskDiskCachePromise;
+}
+
+app.get('/api/vosk-model/status', (_req, res) => {
+  const cachedStat = getCachedVoskStat();
+  if (cachedStat) {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ready: true,
+      downloadedBytes: cachedStat.size,
+      totalBytes: cachedStat.size,
+      chunkSize: VOSK_CHUNK_BYTES,
+      error: null,
+    });
+    return;
+  }
+
+  void ensureVoskModelOnDisk().catch(() => {});
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    ready: false,
+    downloadedBytes: voskProgress.downloadedBytes,
+    totalBytes: voskProgress.totalBytes,
+    chunkSize: VOSK_CHUNK_BYTES,
+    error: voskProgress.lastError,
+  });
+});
+
+app.get('/api/vosk-model', async (req, res) => {
+  try {
+    const cachedPath = await ensureVoskModelOnDisk();
+    if (req.destroyed || res.writableEnded) return;
+    const stat = fs.statSync(cachedPath);
+    const total = stat.size;
+
+    const queryStartRaw = typeof req.query.start === 'string' ? req.query.start : undefined;
+    const queryEndRaw = typeof req.query.end === 'string' ? req.query.end : undefined;
+    if (queryStartRaw !== undefined && queryEndRaw !== undefined) {
+      const start = Number.parseInt(queryStartRaw, 10);
+      const end = Math.min(total - 1, Number.parseInt(queryEndRaw, 10));
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start > end) {
+        res.status(416).json({ error: 'Invalid byte slice range.' });
+        return;
+      }
+      const length = end - start + 1;
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('Content-Length', String(length));
+      res.setHeader('X-Total-Bytes', String(total));
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      fs.createReadStream(cachedPath, { start, end }).pipe(res);
+      return;
+    }
+
+    const rangeHeader = req.headers.range;
+    if (typeof rangeHeader === 'string' && rangeHeader.startsWith('bytes=')) {
+      const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+      if (!match) {
+        res.status(416).setHeader('Content-Range', `bytes */${total}`).end();
+        return;
+      }
+      const start = match[1] ? Number.parseInt(match[1], 10) : 0;
+      const end = match[2] ? Math.min(total - 1, Number.parseInt(match[2], 10)) : total - 1;
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start > end || start >= total) {
+        res.status(416).setHeader('Content-Range', `bytes */${total}`).end();
+        return;
+      }
+      const length = end - start + 1;
+      res.status(206);
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+      res.setHeader('Content-Length', String(length));
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      fs.createReadStream(cachedPath, { start, end }).pipe(res);
+      return;
+    }
+
+    res.sendFile(cachedPath, {
+      headers: {
+        'Content-Type': 'application/gzip',
+        'Accept-Ranges': 'bytes',
+        'Cache-Control': 'public, max-age=31536000, immutable',
+      },
+    });
+  } catch (err) {
+    if (!res.headersSent) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to load Vosk speech model.',
+      });
+    }
+  }
+});
+
+// In-memory embedding cache keyed by item id + content hash (bounded LRU/FIFO)
+const MAX_EMBEDDING_CACHE_ENTRIES = 500;
 const embeddingCache = new Map<string, { signature: string; vector: number[] }>();
+
+function setCachedEmbedding(cacheKey: string, signature: string, vector: number[]) {
+  if (embeddingCache.has(cacheKey)) {
+    embeddingCache.delete(cacheKey);
+  } else if (embeddingCache.size >= MAX_EMBEDDING_CACHE_ENTRIES) {
+    const oldestKey = embeddingCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      embeddingCache.delete(oldestKey);
+    }
+  }
+  embeddingCache.set(cacheKey, { signature, vector });
+}
+
+function parseJsonFromModelResponse<T>(rawText: string | undefined, fallbackText: string): T {
+  const trimmed = (rawText ?? fallbackText).trim();
+  const withoutFence = trimmed
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    return JSON.parse(withoutFence) as T;
+  } catch {
+    const err = new Error('AI returned an invalid JSON response. Please try again.') as Error & {
+      status?: number;
+    };
+    err.status = 502;
+    throw err;
+  }
+}
 
 function cosineSimilarity(a: number[], b: number[]): number {
   if (a.length === 0 || a.length !== b.length) return 0;
@@ -279,7 +617,10 @@ Analyze the spoken transcript snippet and return up to 3 high-precision screen c
       },
     }));
 
-    const parsed = JSON.parse((response.text ?? '{"suggestions":[]}').trim());
+    const parsed = parseJsonFromModelResponse<{ suggestions?: unknown[] }>(
+      response.text,
+      '{"suggestions":[]}',
+    );
     res.json({
       suggestions: (Array.isArray(parsed.suggestions) ? parsed.suggestions : []).map((s: any) => ({
         ...s,
@@ -328,7 +669,7 @@ app.post('/api/embed-search', async (req, res) => {
             }),
           );
           itemVec = itemRes.embeddings?.[0]?.values ?? [];
-          embeddingCache.set(cacheKey, { signature: text, vector: itemVec });
+          setCachedEmbedding(cacheKey, text, itemVec);
         }
         const score = cosineSimilarity(queryVec, itemVec);
         return {
@@ -617,7 +958,10 @@ app.post('/api/transcribe', async (req, res) => {
       },
     }));
 
-    const parsed = JSON.parse((extractRes.text ?? '{"extractedSlides":[]}').trim());
+    const parsed = parseJsonFromModelResponse<{ extractedSlides?: unknown[] }>(
+      extractRes.text,
+      '{"extractedSlides":[]}',
+    );
     res.json({
       transcript,
       extractedSlides: parsed.extractedSlides ?? [],
@@ -675,7 +1019,7 @@ Given the current schedule variance in seconds and the remaining segments, recom
       },
     }));
 
-    const parsed = JSON.parse((response.text ?? '{}').trim());
+    const parsed = parseJsonFromModelResponse<Record<string, unknown>>(response.text, '{}');
     res.json(parsed);
   } catch (err) {
     const { status, message } = getApiErrorPayload(err);
@@ -725,7 +1069,7 @@ Split long passages or songs into clean 2-4 line slides so congregants can read 
       },
     }));
 
-    const parsed = JSON.parse((response.text ?? '{}').trim());
+    const parsed = parseJsonFromModelResponse<Record<string, unknown>>(response.text, '{}');
     res.json(parsed);
   } catch (err) {
     const { status, message } = getApiErrorPayload(err);
@@ -1122,15 +1466,37 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
+    const indexPath = path.join(distDir, 'index.html');
+    const baseIndexHtml = fs.existsSync(indexPath) ? fs.readFileSync(indexPath, 'utf-8') : '';
+    const activeBaseUrl = getPublicBaseUrl();
+    const renderedIndexHtml =
+      baseIndexHtml && activeBaseUrl !== DEFAULT_PUBLIC_URL
+        ? baseIndexHtml.replaceAll(DEFAULT_PUBLIC_URL, escapeXml(activeBaseUrl))
+        : baseIndexHtml;
+
+    app.get('/index.html', (_req, res) => {
+      if (renderedIndexHtml) {
+        res.type('text/html; charset=utf-8').send(renderedIndexHtml);
+        return;
+      }
+      res.sendFile(indexPath);
+    });
+    app.use(express.static(distDir, { index: false }));
     app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+      if (renderedIndexHtml) {
+        res.type('text/html; charset=utf-8').send(renderedIndexHtml);
+        return;
+      }
+      res.sendFile(indexPath);
     });
   }
 
   const port = Number(process.env.PORT) || 3000;
   server.listen(port, '0.0.0.0', () => {
     console.log(`SelahCue server listening on http://0.0.0.0:${port}`);
+    setTimeout(() => {
+      void ensureVoskModelOnDisk().catch(() => {});
+    }, 1500);
   });
 }
 

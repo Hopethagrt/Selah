@@ -1,4 +1,6 @@
-import { ExternalLink, Languages, Mic, MicOff, Upload, Volume2, VolumeX } from 'lucide-react';
+import { useRef } from 'react';
+import { ExternalLink, Languages, Mic, MicOff, Subtitles, Upload, Volume2, VolumeX } from 'lucide-react';
+import { CompactActionMenu } from './CompactActionMenu';
 import { ResizableHeightBox, SplitPane } from './ResizablePanels';
 
 export const TRANSLATION_LANGUAGES = [
@@ -54,13 +56,13 @@ export function TranslationStudio({
   translationPairs,
   error,
 }: Props) {
+  const audioFileInputRef = useRef<HTMLInputElement>(null);
   const selectedLangLabel =
     TRANSLATION_LANGUAGES.find((l) => l.code === targetLang)?.label ?? targetLang;
 
   return (
     <div className="space-y-4">
-      <div className="glow-outline-card rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#121216]/90 backdrop-blur-xl overflow-hidden">
-        <div className="glow-outline-border" aria-hidden="true" />
+      <div className="rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#121216]/90 backdrop-blur-xl overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-4 border-b border-[#E6E6EB] dark:border-[#1F1F24]">
           <div className="space-y-0.5">
             <h2 className="text-sm font-semibold text-[#111114] dark:text-[#F4F4F6]">
@@ -71,33 +73,44 @@ export function TranslationStudio({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={onTogglePlayAudio}
-              className="px-3 py-1.5 rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-[#F7F7FA] dark:bg-[#18181C] text-xs font-medium text-[#111114] dark:text-[#F4F4F6] hover:bg-[#EFEFF4] dark:hover:bg-[#1F1F24] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+              title={playAudio ? 'Audio output on (click to mute)' : 'Audio muted (click to unmute)'}
+              aria-label={playAudio ? 'Mute translated audio output' : 'Unmute translated audio output'}
+              aria-pressed={playAudio}
+              className={`p-2 rounded-lg border transition-colors inline-flex items-center justify-center shrink-0 ${
+                playAudio
+                  ? 'border-[#E6E6EB] dark:border-[#242429] bg-[#F7F7FA] dark:bg-[#18181C] text-[#111114] dark:text-[#F4F4F6] hover:bg-[#EFEFF4] dark:hover:bg-[#1F1F24]'
+                  : 'border-[#E6E6EB] dark:border-[#242429] bg-[#F7F7FA] dark:bg-[#18181C] text-[#6B6B76] dark:text-[#8B8B94] hover:bg-[#EFEFF4] dark:hover:bg-[#1F1F24]'
+              }`}
             >
               {playAudio ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
-              {playAudio ? 'Audio Output On' : 'Audio Muted'}
             </button>
 
             <button
               type="button"
               onClick={onToggleMirrorCaptions}
-              className={`px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              title={mirrorCaptions ? 'Audience captions on (click for booth-only)' : 'Captions booth-only (click to show on audience)'}
+              aria-label={mirrorCaptions ? 'Hide captions from audience display' : 'Show captions on audience display'}
+              aria-pressed={mirrorCaptions}
+              className={`p-2 rounded-lg border transition-colors inline-flex items-center justify-center shrink-0 ${
                 mirrorCaptions
                   ? 'border-[#4D7C0F]/30 dark:border-[#B5E635]/30 bg-[#ECFCCB] dark:bg-[#B5E635]/10 text-[#3F6212] dark:text-[#B5E635]'
-                  : 'border-[#E6E6EB] dark:border-[#242429] bg-[#F7F7FA] dark:bg-[#18181C] text-[#6B6B76] dark:text-[#8B8B94]'
+                  : 'border-[#E6E6EB] dark:border-[#242429] bg-[#F7F7FA] dark:bg-[#18181C] text-[#6B6B76] dark:text-[#8B8B94] hover:bg-[#EFEFF4] dark:hover:bg-[#1F1F24]'
               }`}
             >
-              {mirrorCaptions ? 'Audience Captions On' : 'Captions Booth-Only'}
+              <Subtitles className="w-3.5 h-3.5" />
             </button>
 
             <button
               type="button"
               onClick={onToggleTranslate}
               disabled={connecting}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-opacity whitespace-nowrap shrink-0 ${
+              title={isTranslating ? 'Stop Live Translation' : 'Start Live Translation'}
+              aria-label={isTranslating ? 'Stop Live Translation' : 'Start Live Translation'}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-opacity whitespace-nowrap shrink-0 ${
                 isTranslating
                   ? 'bg-rose-500 text-white'
                   : 'bg-[#141417] dark:bg-[#B5E635] text-white dark:text-[#0B0B0D]'
@@ -106,12 +119,12 @@ export function TranslationStudio({
               {isTranslating ? (
                 <>
                   <MicOff className="w-3.5 h-3.5" />
-                  Stop Translation
+                  Stop
                 </>
               ) : (
                 <>
                   <Mic className="w-3.5 h-3.5" />
-                  {connecting ? 'Connecting...' : 'Start Live Translation'}
+                  {connecting ? '...' : 'Start'}
                 </>
               )}
             </button>
@@ -170,37 +183,49 @@ export function TranslationStudio({
         {error && (
           <div className="mx-5 mb-5 p-4 rounded-xl border border-rose-500/30 bg-rose-500/10 space-y-3">
             <p className="text-xs text-rose-600 dark:text-rose-300 leading-relaxed">{error}</p>
-            <div className="flex flex-wrap items-center gap-2">
+            <input
+              ref={audioFileInputRef}
+              type="file"
+              accept="audio/*"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) onStreamAudioFile(file);
+                e.target.value = '';
+              }}
+            />
+            <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={onToggleTranslate}
                 className="px-3 py-1.5 rounded-lg bg-[#141417] dark:bg-white text-white dark:text-[#0B0B0D] text-xs font-semibold whitespace-nowrap shrink-0"
               >
-                Retry Microphone
+                Retry
               </button>
-              <a
-                href="/"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="px-3 py-1.5 rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-white dark:bg-[#131316] text-xs font-medium text-[#111114] dark:text-[#F4F4F6] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-              >
-                Open in New Tab
-                <ExternalLink className="w-3 h-3" />
-              </a>
-              <label className="px-3 py-1.5 rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-white dark:bg-[#131316] text-xs font-medium text-[#111114] dark:text-[#F4F4F6] inline-flex items-center gap-1.5 cursor-pointer hover:bg-[#F7F7FA] dark:hover:bg-[#1C1C21] whitespace-nowrap shrink-0">
-                <Upload className="w-3.5 h-3.5" />
-                Stream Audio Clip
-                <input
-                  type="file"
-                  accept="audio/*"
-                  className="hidden"
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (file) onStreamAudioFile(file);
-                    e.target.value = '';
-                  }}
-                />
-              </label>
+              <CompactActionMenu
+                label="More recovery options"
+                align="left"
+                items={[
+                  {
+                    id: 'open-tab',
+                    label: 'Open in New Tab',
+                    icon: ExternalLink,
+                    onClick: () => {
+                      const anchor = document.createElement('a');
+                      anchor.href = '/';
+                      anchor.target = '_blank';
+                      anchor.rel = 'noopener noreferrer';
+                      anchor.click();
+                    },
+                  },
+                  {
+                    id: 'stream-file',
+                    label: 'Stream Audio Clip',
+                    icon: Upload,
+                    onClick: () => audioFileInputRef.current?.click(),
+                  },
+                ]}
+              />
             </div>
           </div>
         )}
@@ -213,8 +238,7 @@ export function TranslationStudio({
         minHeightPx={210}
         maxHeightPx={760}
       >
-        <div className="glow-outline-card h-full rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#121216]/90 backdrop-blur-xl p-5 flex flex-col gap-4 overflow-hidden">
-          <div className="glow-outline-border" aria-hidden="true" />
+        <div className="h-full rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#121216]/90 backdrop-blur-xl p-5 flex flex-col gap-4 overflow-hidden">
           <div className="flex items-center justify-between shrink-0">
             <h3 className="text-sm font-semibold text-[#111114] dark:text-[#F4F4F6]">
               Live Bilingual Caption Stream

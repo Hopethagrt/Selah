@@ -23,7 +23,68 @@ export interface OutputLayersState {
 
 export type ShortcutCategory = 'output' | 'navigation' | 'song' | 'editing' | 'general';
 
-export type SettingsTab = 'general' | 'shortcuts' | 'history';
+export type SettingsTab = 'general' | 'displays' | 'shortcuts' | 'history';
+
+export type DisplayConnectorType =
+  | 'hdmi'
+  | 'displayport'
+  | 'usbc'
+  | 'vga'
+  | 'dvi'
+  | 'internal'
+  | 'wireless'
+  | 'unknown';
+
+export type DisplayOrientation =
+  | 'landscape'
+  | 'portrait'
+  | 'landscape-flipped'
+  | 'portrait-flipped';
+
+export type DisplayProjectionMode = 'extended' | 'mirrored';
+export type DisplayAspectFitMode = 'contain' | 'cover' | 'fill';
+export type DisplayTopology = 'single' | 'extended' | 'mirrored';
+
+export type DisplayErrorCode =
+  | 'no-external-display'
+  | 'unsupported-resolution'
+  | 'display-disconnected'
+  | 'projection-failure'
+  | 'wireless-failure'
+  | 'audio-unavailable'
+  | 'display-unavailable';
+
+export interface DisplayModeInfo {
+  width: number;
+  height: number;
+  refreshRateHz: number;
+}
+
+export interface DisplaySettingsState {
+  selectedAudienceDisplayId: string | null;
+  selectedStageDisplayId: string | null;
+  projectionMode: DisplayProjectionMode;
+  aspectFitMode: DisplayAspectFitMode;
+  preferFullscreen: boolean;
+  audioOutputDeviceId: string;
+  autoRecoverOnDisconnect: boolean;
+  wirelessConsentGranted: boolean;
+}
+
+export interface AudioOutputDeviceInfo {
+  deviceId: string;
+  label: string;
+  isDefault: boolean;
+  isDisplayAudio: boolean;
+}
+
+export type WirelessCastStatus = 'idle' | 'connecting' | 'connected' | 'error';
+
+export type AudienceControlCommand =
+  | 'next-slide'
+  | 'prev-slide'
+  | 'toggle-fullscreen'
+  | 'exit-fullscreen';
 
 export interface ServiceHistoryEntry {
   id: string;
@@ -146,6 +207,15 @@ export interface ActiveProjectionPayload {
   sourceCaption: string;
   mediaSync?: MediaPlaybackSync;
   outputLayers?: OutputLayersState;
+  aspectFitMode?: DisplayAspectFitMode;
+  audioOutputDeviceId?: string;
+  backgroundMedia?: MediaSlideRef | null;
+  backgroundOverlayOpacity?: number;
+  monitorPreview?: {
+    title: string;
+    slide: SlideItem;
+    source: 'scripture' | 'manual';
+  } | null;
   updatedAtMs: number;
 }
 

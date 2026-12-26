@@ -1,4 +1,4 @@
-import type { ActiveProjectionPayload } from '../types';
+import type { ActiveProjectionPayload, AudienceControlCommand } from '../types';
 
 const CHANNEL_NAME = 'selahcue_projection_v1';
 const SNAPSHOT_KEY = 'selahcue_projection_snapshot_v1';
@@ -56,6 +56,31 @@ export function publishProjectionState(payload: ActiveProjectionPayload): void {
     snapshotScheduled = true;
     queueMicrotask(flushSnapshot);
   }
+}
+
+export function publishAudienceCommand(command: AudienceControlCommand): void {
+  const channel = getSharedChannel();
+  if (!channel) return;
+  try {
+    channel.postMessage({ type: 'AUDIENCE_COMMAND', command, ts: Date.now() });
+  } catch {
+    // Ignore postMessage error
+  }
+}
+
+export function subscribeAudienceCommands(
+  onCommand: (command: AudienceControlCommand) => void,
+): () => void {
+  if (typeof BroadcastChannel === 'undefined') return () => {};
+  const channel = new BroadcastChannel(CHANNEL_NAME);
+  channel.onmessage = (event) => {
+    if (event.data?.type === 'AUDIENCE_COMMAND' && typeof event.data?.command === 'string') {
+      onCommand(event.data.command as AudienceControlCommand);
+    }
+  };
+  return () => {
+    channel.close();
+  };
 }
 
 export function readProjectionSnapshot(): ActiveProjectionPayload | null {

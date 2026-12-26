@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   BookOpen,
   ChevronLeft,
@@ -17,12 +17,15 @@ import {
   parseScriptureReference,
 } from '../data/bibleCanon';
 import type { useOfflineBible } from '../hooks/useOfflineBible';
-import type { BibleTestamentId, SlideItem } from '../types';
+import type { BibleTestamentId, BibleVerseRecord, SlideItem } from '../types';
+import type { ResolvedScriptureCommit } from '../utils/scriptureAutocomplete';
+import { ScriptureAutocompleteInput } from './ScriptureAutocompleteInput';
 
 interface Props {
   bible: ReturnType<typeof useOfflineBible>;
   onOpenFullReader: () => void;
   onOpenTranslationsModal: () => void;
+  onPreviewScripture?: (slide: SlideItem, title: string, slides?: SlideItem[]) => void;
   onProjectScripture: (slide: SlideItem, title: string, slides?: SlideItem[]) => void;
   onQueueScripture: (title: string, slides: SlideItem[]) => void;
 }
@@ -31,6 +34,7 @@ export function BibleQuickDock({
   bible,
   onOpenFullReader,
   onOpenTranslationsModal,
+  onPreviewScripture,
   onProjectScripture,
   onQueueScripture,
 }: Props) {
@@ -38,33 +42,104 @@ export function BibleQuickDock({
   const [searchOpen, setSearchOpen] = useState(false);
   const [mode, setMode] = useState<'reader' | 'search'>('reader');
   const [testamentFilter, setTestamentFilter] = useState<'ALL' | BibleTestamentId>('ALL');
+  const verseBtnRefs = useRef<Map<number, HTMLButtonElement | null>>(new Map());
+  const lastTapRef = useRef<{ key: string; at: number }>({ key: '', at: 0 });
+
+  useEffect(() => {
+    const first = bible.selectedVerses[0];
+    if (first === undefined || mode !== 'reader') return;
+    const el = verseBtnRefs.current.get(first);
+    el?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, [bible.selectedVerses, bible.prefs.lastBookNumber, bible.prefs.lastChapterNumber, mode]);
 
   const filteredBooks = useMemo(() => {
     if (testamentFilter === 'ALL') return BIBLE_BOOKS;
     return BIBLE_BOOKS.filter((b) => b.testament === testamentFilter);
   }, [testamentFilter]);
 
-  const handleQuickSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    const raw = quickInput.trim();
-    if (!raw) {
+  const handleCommitScripture = (commit: ResolvedScriptureCommit) => {
+    bible.navigateTo(commit.book.bookNumber, commit.chapter, commit.selectedVerseNumbers);
+    const refLabel =
+      commit.startVerse && commit.endVerse && commit.endVerse !== commit.startVerse
+        ? `${commit.book.name} ${commit.chapter}:${commit.startVerse}-${commit.endVerse}`
+        : commit.startVerse
+          ? `${commit.book.name} ${commit.chapter}:${commit.startVerse}`
+          : `${commit.book.name} ${commit.chapter}`;
+    setQuickInput(refLabel);
+    setMode('reader');
+    if (commit.slides[0]) {
+      onProjectScripture(commit.slides[0], commit.title, commit.slides);
+    }
+  };
+
+  const handleQuickPhraseSubmit = async (raw: string) => {
+    const clean = raw.trim();
+    if (!clean) {
       setMode('reader');
       return;
     }
     // Check if it looks like a Scripture reference
-    const parsed = parseScriptureReference(raw);
+    const parsed = parseScriptureReference(clean);
     if (parsed) {
-      bible.jumpByReference(raw);
+      bible.jumpByReference(clean);
       setMode('reader');
       return;
     }
     // Otherwise run instant offline SQLite FTS5 search
     setMode('search');
-    await bible.runSearch(raw);
+    await bible.runSearch(clean);
+  };
+
+  const handleQuickSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    await handleQuickPhraseSubmit(quickInput);
   };
 
   const chapterCount = bible.activeBook.chaptersCount;
   const translationCode = bible.activeTranslation?.code ?? bible.prefs.preferredTranslation;
+
+  const buildSingleVerseSlides = (verse: BibleVerseRecord) =>
+    buildScriptureSlides({
+      book: bible.activeBook,
+      chapterNumber: bible.prefs.lastChapterNumber,
+      verses: [verse],
+      translationCode,
+      versesPerSlide: 1,
+      includeTranslation: bible.prefs.includeTranslationInSlide,
+      showVerseNumbers: bible.prefs.showVerseNumbers,
+    });
+
+  const handleVerseSingleTap = (
+    verse: BibleVerseRecord,
+    opts: { shiftKey?: boolean; additive?: boolean },
+  ) => {
+    const tapKey = `${bible.activeBook.bookNumber}-${bible.prefs.lastChapterNumber}-${verse.verseNumber}`;
+    const now = Date.now();
+    const isTouchDoubleTap =
+      !opts.shiftKey &&
+      !opts.additive &&
+      lastTapRef.current.key === tapKey &&
+      now - lastTapRef.current.at < 320;
+    lastTapRef.current = { key: tapKey, at: now };
+
+    bible.toggleVerseSelection(verse.verseNumber, opts);
+    const built = buildSingleVerseSlides(verse);
+    if (!built.slides[0]) return;
+
+    if (isTouchDoubleTap) {
+      onProjectScripture(built.slides[0], built.title, built.slides);
+    } else {
+      onPreviewScripture?.(built.slides[0], built.title, built.slides);
+    }
+  };
+
+  const handleVerseDoubleClick = (verse: BibleVerseRecord) => {
+    bible.toggleVerseSelection(verse.verseNumber, {});
+    const built = buildSingleVerseSlides(verse);
+    if (built.slides[0]) {
+      onProjectScripture(built.slides[0], built.title, built.slides);
+    }
+  };
 
   const projectCurrentSelection = () => {
     if (!bible.selectedPassageSlides || bible.selectedPassageSlides.slides.length === 0) return;
@@ -87,9 +162,8 @@ export function BibleQuickDock({
     <section
       id="booth-bible"
       aria-label="Offline Bible Library"
-      className="@container glow-outline-card scroll-mt-4 h-full rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#121216]/90 backdrop-blur-xl px-3.5 @[420px]:px-4 py-3 flex flex-col gap-2 overflow-hidden"
+      className="@container scroll-mt-4 h-full rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#121216]/90 backdrop-blur-xl px-3.5 @[420px]:px-4 py-3 flex flex-col gap-2 overflow-hidden"
     >
-      <div className="glow-outline-border" aria-hidden="true" />
 
       {/* Top Header Row */}
       <div className="flex flex-wrap items-center justify-between gap-2 shrink-0 min-w-0">
@@ -263,24 +337,33 @@ export function BibleQuickDock({
 
         {searchOpen || mode === 'search' ? (
           <form onSubmit={handleQuickSubmit} className="flex-1 min-w-[130px] max-w-full flex items-center gap-1">
-            <div className="relative flex-1 min-w-0">
-              <Search className="w-3 h-3 absolute left-2 top-1/2 -translate-y-1/2 text-[#6B6B76] dark:text-[#8B8B94]" />
-              <input
-                type="text"
-                autoFocus
-                value={quickInput}
-                onChange={(e) => setQuickInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape') {
-                    setSearchOpen(false);
-                    setMode('reader');
-                  }
-                }}
-                placeholder="Ref or search..."
-                aria-label="Quick Bible reference or offline search"
-                className="w-full pl-6 pr-2 py-1 rounded-md border border-[#E6E6EB] dark:border-[#242429] bg-[#F7F7FA] dark:bg-[#0F0F12] text-xs text-[#111114] dark:text-[#F4F4F6] placeholder-[#6B6B76] dark:placeholder-[#787882] focus:outline-none focus:ring-1 focus:ring-[#141417] dark:focus:ring-[#B5E635]"
-              />
-            </div>
+            <ScriptureAutocompleteInput
+              value={quickInput}
+              onChange={setQuickInput}
+              onCommitScripture={handleCommitScripture}
+              onSubmitPhrase={(raw) => {
+                void handleQuickPhraseSubmit(raw);
+              }}
+              translationCode={translationCode}
+              versesPerSlide={bible.prefs.versesPerSlide}
+              includeTranslation={bible.prefs.includeTranslationInSlide}
+              showVerseNumbers={bible.prefs.showVerseNumbers}
+              autoFocus
+              placeholder="Ref or search..."
+              ariaLabel="Quick Bible reference or offline search"
+              dropdownAlign="right"
+              paddingClassName="pl-6 pr-2 py-1"
+              textClassName="text-xs"
+              wrapperClassName="relative flex-1 min-w-0"
+              inputClassName="w-full rounded-md border border-[#E6E6EB] dark:border-[#242429] bg-[#F7F7FA] dark:bg-[#0F0F12] text-[#111114] dark:text-[#F4F4F6] placeholder-[#6B6B76] dark:placeholder-[#787882] focus:outline-none focus:ring-1 focus:ring-[#141417] dark:focus:ring-[#B5E635]"
+              leadingIcon={
+                <Search className="w-3 h-3 absolute left-2 top-1/2 -translate-y-1/2 z-[2] pointer-events-none text-[#6B6B76] dark:text-[#8B8B94]" />
+              }
+              onEscapeWhenClosed={() => {
+                setSearchOpen(false);
+                setMode('reader');
+              }}
+            />
             {mode === 'search' && (
               <button
                 type="button"
@@ -345,9 +428,49 @@ export function BibleQuickDock({
                 <button
                   type="button"
                   onClick={() => {
+                    const bookMeta = getBookByNumber(hit.bookNumber);
                     bible.navigateTo(hit.bookNumber, hit.chapterNumber, [hit.verseNumber]);
+                    if (bookMeta) {
+                      const built = buildScriptureSlides({
+                        book: bookMeta,
+                        chapterNumber: hit.chapterNumber,
+                        verses: [
+                          {
+                            translationId: hit.translationId,
+                            bookNumber: hit.bookNumber,
+                            chapterNumber: hit.chapterNumber,
+                            verseNumber: hit.verseNumber,
+                            refKey: hit.refKey,
+                            text: hit.text,
+                          },
+                        ],
+                        translationCode: hit.translationCode,
+                      });
+                      if (built.slides[0]) onPreviewScripture?.(built.slides[0], built.title, built.slides);
+                    }
                     setMode('reader');
                   }}
+                  onDoubleClick={() => {
+                    const bookMeta = getBookByNumber(hit.bookNumber);
+                    if (!bookMeta) return;
+                    const built = buildScriptureSlides({
+                      book: bookMeta,
+                      chapterNumber: hit.chapterNumber,
+                      verses: [
+                        {
+                          translationId: hit.translationId,
+                          bookNumber: hit.bookNumber,
+                          chapterNumber: hit.chapterNumber,
+                          verseNumber: hit.verseNumber,
+                          refKey: hit.refKey,
+                          text: hit.text,
+                        },
+                      ],
+                      translationCode: hit.translationCode,
+                    });
+                    if (built.slides[0]) onProjectScripture(built.slides[0], built.title, built.slides);
+                  }}
+                  title="Single click: Monitor preview · Double click: Main Output"
                   className="text-left min-w-0 flex-1"
                 >
                   <span className="text-[11px] font-semibold text-[#4D7C0F] dark:text-[#B5E635] mr-1.5">
@@ -377,7 +500,7 @@ export function BibleQuickDock({
                       ],
                       translationCode: hit.translationCode,
                     });
-                    if (built.slides[0]) onProjectScripture(built.slides[0], built.title);
+                    if (built.slides[0]) onProjectScripture(built.slides[0], built.title, built.slides);
                   }}
                   title="Project verse live"
                   aria-label="Project verse live"
@@ -394,13 +517,18 @@ export function BibleQuickDock({
             return (
               <button
                 key={v.verseNumber}
+                ref={(el) => {
+                  verseBtnRefs.current.set(v.verseNumber, el);
+                }}
                 type="button"
                 onClick={(e) =>
-                  bible.toggleVerseSelection(v.verseNumber, {
+                  handleVerseSingleTap(v, {
                     shiftKey: e.shiftKey,
                     additive: e.metaKey || e.ctrlKey,
                   })
                 }
+                onDoubleClick={() => handleVerseDoubleClick(v)}
+                title="Single tap: Monitor · Double tap: Main Output · Ctrl+←: Prev (Live) · Ctrl+→: Next (Live)"
                 className={`w-full text-left px-2 py-1 rounded-md transition-colors text-xs leading-relaxed flex items-baseline gap-2 ${
                   isSelected
                     ? 'bg-white dark:bg-[#1B1F14] text-[#111114] dark:text-white ring-1 ring-[#4D7C0F]/35 dark:ring-[#B5E635]/40'

@@ -15,7 +15,6 @@
     --text-muted: #6b6b76;
     --accent-primary: #141417;
     --accent-lime: #4d7c0f;
-    --outline-glow-color: rgba(77, 124, 15, 0.45);
   }
 
   .dark {
@@ -29,7 +28,6 @@
     --text-muted: #8b8b94;
     --accent-primary: #b5e635;
     --accent-lime: #b5e635;
-    --outline-glow-color: rgba(181, 230, 53, 0.65);
   }
 
   html,
@@ -40,29 +38,6 @@
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
-}
-
-.glow-outline-card {
-  position: relative;
-  isolation: isolate;
-}
-
-.glow-outline-border {
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  pointer-events: none;
-  background: radial-gradient(
-    380px circle at var(--spotlight-x, -999px) var(--spotlight-y, -999px),
-    var(--outline-glow-color),
-    transparent 70%
-  );
-  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-  mask-composite: exclude;
-  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-  -webkit-mask-composite: xor;
-  padding: 1.5px;
-  z-index: 20;
 }
 
 .font-mono-tabular {

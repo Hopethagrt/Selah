@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import { FileText, Music2 } from 'lucide-react';
-import type { MediaPlaybackSync, MediaSlideRef } from '../types';
+import type { DisplayAspectFitMode, MediaPlaybackSync, MediaSlideRef } from '../types';
 import { getMediaRecord } from '../utils/mediaStore';
+import { applyMediaAudioSink, getAspectFitObjectClass } from '../utils/displayManager';
 import { PdfCanvasRenderer } from './PdfCanvasRenderer';
 
 interface MediaProjectionSurfaceProps {
   mediaRef: MediaSlideRef;
   mediaSync?: MediaPlaybackSync;
   mode?: 'audience' | 'monitor' | 'thumbnail';
+  aspectFitMode?: DisplayAspectFitMode;
+  audioOutputDeviceId?: string;
   className?: string;
 }
 
@@ -15,11 +18,15 @@ export function MediaProjectionSurface({
   mediaRef,
   mediaSync,
   mode = 'audience',
+  aspectFitMode = 'contain',
+  audioOutputDeviceId,
   className = '',
 }: MediaProjectionSurfaceProps) {
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
   const [missing, setMissing] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
+  const audioRef = useRef<HTMLAudioElement>(null);
+  const objectFitClass = getAspectFitObjectClass(aspectFitMode);
 
   useEffect(() => {
     if (mediaRef.kind === 'pdf') {
@@ -66,6 +73,14 @@ export function MediaProjectionSurface({
       }
     };
   }, [mediaRef.id, mediaRef.kind, mediaRef.streamUrl]);
+
+  // Apply selected HDMI / system audio output sink on Audience media elements
+  useEffect(() => {
+    if (mode !== 'audience') return;
+    const el = mediaRef.kind === 'video' ? videoRef.current : mediaRef.kind === 'audio' ? audioRef.current : null;
+    if (!el) return;
+    void applyMediaAudioSink(el, audioOutputDeviceId);
+  }, [audioOutputDeviceId, mediaRef.kind, mode, objectUrl]);
 
   // Apply live playback sync from booth preview modal on the Audience video element
   useEffect(() => {
@@ -136,7 +151,7 @@ export function MediaProjectionSurface({
         <img
           src={objectUrl}
           alt={mediaRef.name}
-          className="max-w-full max-h-full w-full h-full object-contain"
+          className={`max-w-full max-h-full w-full h-full ${objectFitClass}`}
         />
       </div>
     );
@@ -152,7 +167,7 @@ export function MediaProjectionSurface({
           autoPlay
           loop={mediaSync?.mediaId === mediaRef.id ? mediaSync.loop : true}
           muted={mode !== 'audience' ? true : (mediaSync?.mediaId === mediaRef.id ? mediaSync.muted : false)}
-          className="max-w-full max-h-full w-full h-full object-contain"
+          className={`max-w-full max-h-full w-full h-full ${objectFitClass}`}
         />
       </div>
     );
@@ -166,7 +181,7 @@ export function MediaProjectionSurface({
         </div>
         <p className="text-sm font-semibold text-white truncate max-w-full">{mediaRef.name}</p>
         {mode === 'audience' && objectUrl && (
-          <audio src={objectUrl} controls autoPlay className="max-w-sm w-full mt-2" />
+          <audio ref={audioRef} src={objectUrl} controls autoPlay className="max-w-sm w-full mt-2" />
         )}
       </div>
     );

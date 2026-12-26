@@ -64,11 +64,28 @@ export function useFirestoreWorkspace() {
   const [cloudLoading, setCloudLoading] = useState(false);
   const [seeding, setSeeding] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [fatalFirestoreError, setFatalFirestoreError] = useState<Error | null>(null);
+
+  if (fatalFirestoreError) {
+    throw fatalFirestoreError;
+  }
+
+  const reportFirestoreError = useCallback(
+    (error: unknown, operationType: OperationType, path: string | null) => {
+      try {
+        handleFirestoreError(error, operationType, path);
+      } catch (wrapped) {
+        setFatalFirestoreError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (nextUser) => {
       setUser(nextUser);
       setAuthReady(true);
+      setFatalFirestoreError(null);
       if (!nextUser) {
         setProfile(null);
         setServices([DEFAULT_SERVICE]);
@@ -114,14 +131,16 @@ export function useFirestoreWorkspace() {
           }
         }
       } catch (err) {
-        handleFirestoreError(err, OperationType.GET, `users/${user.uid}`);
+        if (active) {
+          reportFirestoreError(err, OperationType.GET, `users/${user.uid}`);
+        }
       }
     };
     void ensureProfile();
     return () => {
       active = false;
     };
-  }, [authReady, user]);
+  }, [authReady, user, reportFirestoreError]);
 
   // Subscribe to user's services & library when signed in
   useEffect(() => {
@@ -150,7 +169,7 @@ export function useFirestoreWorkspace() {
       },
       (err) => {
         setCloudLoading(false);
-        handleFirestoreError(err, OperationType.LIST, 'services');
+        reportFirestoreError(err, OperationType.LIST, 'services');
       },
     );
 
@@ -169,7 +188,7 @@ export function useFirestoreWorkspace() {
         setLibrary(list);
       },
       (err) => {
-        handleFirestoreError(err, OperationType.LIST, 'library');
+        reportFirestoreError(err, OperationType.LIST, 'library');
       },
     );
 
@@ -177,7 +196,7 @@ export function useFirestoreWorkspace() {
       unsubServices();
       unsubLibrary();
     };
-  }, [authReady, user]);
+  }, [authReady, user, reportFirestoreError]);
 
   // Subscribe to segments of active cloud service
   useEffect(() => {
@@ -204,12 +223,12 @@ export function useFirestoreWorkspace() {
         setSegments(list);
       },
       (err) => {
-        handleFirestoreError(err, OperationType.LIST, segPath);
+        reportFirestoreError(err, OperationType.LIST, segPath);
       },
     );
 
     return unsub;
-  }, [authReady, user, activeServiceId]);
+  }, [authReady, user, activeServiceId, reportFirestoreError]);
 
   const handleSignIn = useCallback(async () => {
     setAuthError(null);
@@ -260,10 +279,10 @@ export function useFirestoreWorkspace() {
         });
         setProfile((prev) => (prev ? { ...prev, ...updates } : prev));
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}`);
+        reportFirestoreError(err, OperationType.UPDATE, `users/${user.uid}`);
       }
     },
-    [user],
+    [user, reportFirestoreError],
   );
 
   // Explicit user-triggered seed (<= 10 docs total: 1 service + 5 segments + 3 library items = 9 docs)
@@ -271,19 +290,20 @@ export function useFirestoreWorkspace() {
     if (!user || seeding) return;
     setSeeding(true);
     try {
-      const batch = writeBatch(db);
       const serviceId = makeSafeId('svc');
       const svcRef = doc(db, 'services', serviceId);
-      batch.set(svcRef, {
+      // Commit parent service document first so subcollection rules' parentServiceOwned() check succeeds.
+      await setDoc(svcRef, {
         ownerId: user.uid,
-        title: DEFAULT_SERVICE.title,
-        dateLabel: DEFAULT_SERVICE.dateLabel,
-        targetEndTime: DEFAULT_SERVICE.targetEndTime,
+        title: DEFAULT_SERVICE.title.slice(0, FIELD_LIMITS.titleMax) || 'Sunday Morning Gathering',
+        dateLabel: DEFAULT_SERVICE.dateLabel.slice(0, 64) || 'Sunday · 10:00 AM',
+        targetEndTime: DEFAULT_SERVICE.targetEndTime.slice(0, 32) || '11:30 AM',
         status: 'live',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
 
+      const batch = writeBatch(db);
       DEFAULT_SEGMENTS.slice(0, 5).forEach((seg, index) => {
         const segId = makeSafeId('seg');
         const segRef = doc(db, `services/${serviceId}/segments`, segId);
@@ -292,9 +312,9 @@ export function useFirestoreWorkspace() {
           ownerId: user.uid,
           orderIndex: index,
           type: seg.type,
-          title: seg.title.slice(0, FIELD_LIMITS.segmentTitleMax),
+          title: seg.title.trim().slice(0, FIELD_LIMITS.segmentTitleMax) || 'Untitled Segment',
           speaker: seg.speaker.slice(0, FIELD_LIMITS.speakerMax),
-          plannedDurationSec: seg.plannedDurationSec,
+          plannedDurationSec: Math.max(60, Math.min(18000, Math.round(seg.plannedDurationSec))),
           actualDurationSec: 0,
           stageNotes: seg.stageNotes.slice(0, FIELD_LIMITS.stageNotesMax),
           slides: clampSlides(seg.slides, FIELD_LIMITS.maxSegmentSlides),
@@ -309,7 +329,7 @@ export function useFirestoreWorkspace() {
         batch.set(libRef, {
           ownerId: user.uid,
           category: item.category,
-          title: item.title.slice(0, FIELD_LIMITS.segmentTitleMax),
+          title: item.title.trim().slice(0, FIELD_LIMITS.segmentTitleMax) || 'Untitled Item',
           subtitle: item.subtitle.slice(0, FIELD_LIMITS.segmentTitleMax),
           slides: clampSlides(item.slides, FIELD_LIMITS.maxLibrarySlides),
           createdAt: serverTimestamp(),
@@ -320,23 +340,25 @@ export function useFirestoreWorkspace() {
       await batch.commit();
       setActiveServiceId(serviceId);
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, 'services');
+      reportFirestoreError(err, OperationType.WRITE, 'services');
     } finally {
       setSeeding(false);
     }
-  }, [user, seeding]);
+  }, [user, seeding, reportFirestoreError]);
 
   const createService = useCallback(
     async (title: string, dateLabel: string, targetEndTime: string) => {
       const cleanTitle = title.trim().slice(0, FIELD_LIMITS.titleMax) || 'New Service Plan';
+      const cleanDateLabel = dateLabel.trim().slice(0, 64) || 'Upcoming Sunday';
+      const cleanEndTime = targetEndTime.trim().slice(0, 32) || '11:30 AM';
       if (!user) {
         const localId = makeSafeId('svc');
         const created: ServicePlan = {
           id: localId,
           ownerId: 'local-preview',
           title: cleanTitle,
-          dateLabel: dateLabel.slice(0, 64),
-          targetEndTime: targetEndTime.slice(0, 32),
+          dateLabel: cleanDateLabel,
+          targetEndTime: cleanEndTime,
           status: 'draft',
         };
         setServices((prev) => [created, ...prev]);
@@ -350,8 +372,8 @@ export function useFirestoreWorkspace() {
         await setDoc(doc(db, 'services', serviceId), {
           ownerId: user.uid,
           title: cleanTitle,
-          dateLabel: dateLabel.slice(0, 64),
-          targetEndTime: targetEndTime.slice(0, 32),
+          dateLabel: cleanDateLabel,
+          targetEndTime: cleanEndTime,
           status: 'draft',
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -359,10 +381,11 @@ export function useFirestoreWorkspace() {
         setActiveServiceId(serviceId);
         return serviceId;
       } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, `services/${serviceId}`);
+        reportFirestoreError(err, OperationType.CREATE, `services/${serviceId}`);
+        return null;
       }
     },
-    [user],
+    [user, reportFirestoreError],
   );
 
   const addSegmentToService = useCallback(
@@ -370,7 +393,15 @@ export function useFirestoreWorkspace() {
       input: Omit<ServiceSegment, 'id' | 'serviceId' | 'ownerId' | 'orderIndex' | 'actualDurationSec'>,
     ) => {
       const segId = makeSafeId('seg');
-      const nextIndex = segments.length;
+      const nextIndex = Math.min(200, Math.max(0, segments.length));
+      const cleanTitle =
+        input.title.trim().slice(0, FIELD_LIMITS.segmentTitleMax) || 'Untitled Segment';
+      const cleanSpeaker = (input.speaker || '').slice(0, FIELD_LIMITS.speakerMax);
+      const cleanPlannedDuration = Math.max(
+        60,
+        Math.min(18000, Math.round(input.plannedDurationSec || 60)),
+      );
+      const cleanNotes = (input.stageNotes || '').slice(0, FIELD_LIMITS.stageNotesMax);
       const sanitizedSlides = clampSlides(input.slides, FIELD_LIMITS.maxSegmentSlides);
       if (!user) {
         const localSeg: ServiceSegment = {
@@ -379,11 +410,11 @@ export function useFirestoreWorkspace() {
           ownerId: 'local-preview',
           orderIndex: nextIndex,
           type: input.type,
-          title: input.title.slice(0, FIELD_LIMITS.segmentTitleMax),
-          speaker: input.speaker.slice(0, FIELD_LIMITS.speakerMax),
-          plannedDurationSec: Math.max(60, Math.round(input.plannedDurationSec)),
+          title: cleanTitle,
+          speaker: cleanSpeaker,
+          plannedDurationSec: cleanPlannedDuration,
           actualDurationSec: 0,
-          stageNotes: input.stageNotes.slice(0, FIELD_LIMITS.stageNotesMax),
+          stageNotes: cleanNotes,
           slides: sanitizedSlides,
         };
         setSegments((prev) => [...prev, localSeg]);
@@ -398,21 +429,22 @@ export function useFirestoreWorkspace() {
           ownerId: user.uid,
           orderIndex: nextIndex,
           type: input.type,
-          title: input.title.slice(0, FIELD_LIMITS.segmentTitleMax),
-          speaker: input.speaker.slice(0, FIELD_LIMITS.speakerMax),
-          plannedDurationSec: Math.max(60, Math.round(input.plannedDurationSec)),
+          title: cleanTitle,
+          speaker: cleanSpeaker,
+          plannedDurationSec: cleanPlannedDuration,
           actualDurationSec: 0,
-          stageNotes: input.stageNotes.slice(0, FIELD_LIMITS.stageNotesMax),
+          stageNotes: cleanNotes,
           slides: sanitizedSlides,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
         return segId;
       } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, path);
+        reportFirestoreError(err, OperationType.CREATE, path);
+        return null;
       }
     },
-    [user, activeServiceId, segments.length],
+    [user, activeServiceId, segments.length, reportFirestoreError],
   );
 
   const updateSegmentDuration = useCallback(
@@ -432,10 +464,10 @@ export function useFirestoreWorkspace() {
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, path);
+        reportFirestoreError(err, OperationType.UPDATE, path);
       }
     },
-    [user, activeServiceId],
+    [user, activeServiceId, reportFirestoreError],
   );
 
   const appendSlidesToSegment = useCallback(
@@ -460,10 +492,10 @@ export function useFirestoreWorkspace() {
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, path);
+        reportFirestoreError(err, OperationType.UPDATE, path);
       }
     },
-    [user, activeServiceId, segments],
+    [user, activeServiceId, segments, reportFirestoreError],
   );
 
   const deleteSegment = useCallback(
@@ -477,10 +509,10 @@ export function useFirestoreWorkspace() {
       try {
         await deleteDoc(doc(db, path));
       } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, path);
+        reportFirestoreError(err, OperationType.DELETE, path);
       }
     },
-    [user, activeServiceId],
+    [user, activeServiceId, reportFirestoreError],
   );
 
   const reorderSegments = useCallback(
@@ -508,16 +540,16 @@ export function useFirestoreWorkspace() {
         const batch = writeBatch(db);
         updated.forEach((seg, idx) => {
           batch.update(doc(db, `services/${activeServiceId}/segments/${seg.id}`), {
-            orderIndex: idx,
+            orderIndex: Math.min(200, idx),
             updatedAt: serverTimestamp(),
           });
         });
         await batch.commit();
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `services/${activeServiceId}/segments`);
+        reportFirestoreError(err, OperationType.UPDATE, `services/${activeServiceId}/segments`);
       }
     },
-    [user, activeServiceId, segments],
+    [user, activeServiceId, segments, reportFirestoreError],
   );
 
   const renameSegment = useCallback(
@@ -536,19 +568,28 @@ export function useFirestoreWorkspace() {
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, path);
+        reportFirestoreError(err, OperationType.UPDATE, path);
       }
     },
-    [user, activeServiceId],
+    [user, activeServiceId, reportFirestoreError],
   );
 
   const replaceSegments = useCallback(
     async (nextSegments: ServiceSegment[]) => {
-      const normalized = nextSegments.map((seg, idx) => ({
+      const normalized = nextSegments.slice(0, 200).map((seg, idx) => ({
         ...seg,
+        id: seg.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128) || makeSafeId('seg'),
         orderIndex: idx,
         serviceId: activeServiceId || seg.serviceId,
         ownerId: user?.uid || 'local-preview',
+        title: (seg.title || '').trim().slice(0, FIELD_LIMITS.segmentTitleMax) || 'Untitled Segment',
+        speaker: (seg.speaker || '').slice(0, FIELD_LIMITS.speakerMax),
+        plannedDurationSec: Math.max(
+          60,
+          Math.min(18000, Math.round(seg.plannedDurationSec || 60)),
+        ),
+        actualDurationSec: Math.max(0, Math.min(18000, Math.round(seg.actualDurationSec || 0))),
+        stageNotes: (seg.stageNotes || '').slice(0, FIELD_LIMITS.stageNotesMax),
         slides: clampSlides(seg.slides, FIELD_LIMITS.maxSegmentSlides),
       }));
 
@@ -558,6 +599,7 @@ export function useFirestoreWorkspace() {
 
       try {
         const batch = writeBatch(db);
+        const existingIds = new Set(segments.map((s) => s.id));
         const nextIds = new Set(normalized.map((s) => s.id));
         for (const existing of segments) {
           if (!nextIds.has(existing.id)) {
@@ -565,31 +607,52 @@ export function useFirestoreWorkspace() {
           }
         }
         normalized.forEach((seg, idx) => {
-          batch.set(doc(db, `services/${activeServiceId}/segments/${seg.id}`), {
-            serviceId: activeServiceId,
-            ownerId: user.uid,
-            orderIndex: idx,
-            type: seg.type,
-            title: seg.title.slice(0, FIELD_LIMITS.segmentTitleMax),
-            speaker: seg.speaker.slice(0, FIELD_LIMITS.speakerMax),
-            plannedDurationSec: Math.max(60, Math.round(seg.plannedDurationSec)),
-            actualDurationSec: Math.max(0, Math.round(seg.actualDurationSec || 0)),
-            stageNotes: (seg.stageNotes || '').slice(0, FIELD_LIMITS.stageNotesMax),
-            slides: seg.slides,
-            updatedAt: serverTimestamp(),
-          });
+          const segRef = doc(db, `services/${activeServiceId}/segments/${seg.id}`);
+          if (existingIds.has(seg.id)) {
+            // Existing doc: update only allowed mutable fields so createdAt & ownerId stay unchanged.
+            batch.update(segRef, {
+              orderIndex: idx,
+              type: seg.type,
+              title: seg.title,
+              speaker: seg.speaker,
+              plannedDurationSec: seg.plannedDurationSec,
+              actualDurationSec: seg.actualDurationSec,
+              stageNotes: seg.stageNotes,
+              slides: seg.slides,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            // New or restored doc (e.g., undo delete, paste, duplicate): satisfy allow create rules.
+            batch.set(segRef, {
+              serviceId: activeServiceId,
+              ownerId: user.uid,
+              orderIndex: idx,
+              type: seg.type,
+              title: seg.title,
+              speaker: seg.speaker,
+              plannedDurationSec: seg.plannedDurationSec,
+              actualDurationSec: seg.actualDurationSec,
+              stageNotes: seg.stageNotes,
+              slides: seg.slides,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
         });
         await batch.commit();
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `services/${activeServiceId}/segments`);
+        reportFirestoreError(err, OperationType.UPDATE, `services/${activeServiceId}/segments`);
       }
     },
-    [user, activeServiceId, segments],
+    [user, activeServiceId, segments, reportFirestoreError],
   );
 
   const addLibraryItem = useCallback(
     async (input: Omit<LibraryItem, 'id' | 'ownerId'>) => {
       const libId = makeSafeId('lib');
+      const cleanTitle =
+        input.title.trim().slice(0, FIELD_LIMITS.segmentTitleMax) || 'Untitled Library Item';
+      const cleanSubtitle = (input.subtitle || '').slice(0, FIELD_LIMITS.segmentTitleMax);
       const sanitizedSlides = clampSlides(input.slides, FIELD_LIMITS.maxLibrarySlides);
       if (!user) {
         setLibrary((prev) => [
@@ -597,8 +660,8 @@ export function useFirestoreWorkspace() {
             id: libId,
             ownerId: 'local-preview',
             category: input.category,
-            title: input.title.slice(0, FIELD_LIMITS.segmentTitleMax),
-            subtitle: input.subtitle.slice(0, FIELD_LIMITS.segmentTitleMax),
+            title: cleanTitle,
+            subtitle: cleanSubtitle,
             slides: sanitizedSlides,
           },
           ...prev,
@@ -611,18 +674,19 @@ export function useFirestoreWorkspace() {
         await setDoc(doc(db, path), {
           ownerId: user.uid,
           category: input.category,
-          title: input.title.slice(0, FIELD_LIMITS.segmentTitleMax),
-          subtitle: input.subtitle.slice(0, FIELD_LIMITS.segmentTitleMax),
+          title: cleanTitle,
+          subtitle: cleanSubtitle,
           slides: sanitizedSlides,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
         return libId;
       } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, path);
+        reportFirestoreError(err, OperationType.CREATE, path);
+        return null;
       }
     },
-    [user],
+    [user, reportFirestoreError],
   );
 
   const deleteLibraryItem = useCallback(
@@ -635,10 +699,10 @@ export function useFirestoreWorkspace() {
       try {
         await deleteDoc(doc(db, path));
       } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, path);
+        reportFirestoreError(err, OperationType.DELETE, path);
       }
     },
-    [user],
+    [user, reportFirestoreError],
   );
 
   const activeService = services.find((s) => s.id === activeServiceId) ?? services[0] ?? null;

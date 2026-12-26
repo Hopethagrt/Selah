@@ -2,6 +2,7 @@ pub mod bible_db;
 pub mod gemini_proxy;
 pub mod local_folders;
 pub mod remote_hub;
+pub mod vosk_cache;
 
 use axum::{
     body::Body,
@@ -20,12 +21,14 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
+use vosk_cache::VoskCacheManager;
 
 #[derive(Clone)]
 pub struct AppState {
     pub bible: BibleDatabase,
     pub folders: LocalFolderManager,
     pub remote_hub: RemoteControlHub,
+    pub vosk_cache: VoskCacheManager,
 }
 
 #[derive(Debug, Clone)]
@@ -395,14 +398,23 @@ pub fn build_router(state: AppState, dist_dir: &std::path::Path) -> Router {
         .route("/api/local-folders/:id", delete(remove_local_folder))
         .route("/api/local-folders/scan", post(scan_local_folders))
         .route("/api/local-media/:folder_id/*path", get(serve_local_media))
-        .with_state(state);
+        .with_state(state.clone());
+
+    let vosk_routes = Router::new()
+        .route("/api/vosk-model/status", get(vosk_cache::vosk_status))
+        .route("/api/vosk-model", get(vosk_cache::vosk_model))
+        .with_state(state.vosk_cache.clone());
 
     let cors = CorsLayer::new()
         .allow_origin(Any)
         .allow_methods(Any)
         .allow_headers(Any);
 
-    let mut router = Router::new().merge(remote_routes).merge(api_routes).layer(cors);
+    let mut router = Router::new()
+        .merge(remote_routes)
+        .merge(vosk_routes)
+        .merge(api_routes)
+        .layer(cors);
 
     if dist_dir.exists() {
         let index_html = dist_dir.join("index.html");
@@ -422,11 +434,13 @@ pub async fn start_server(
     let bible = BibleDatabase::open(&db_path, &config.bibles_dir)?;
     let folders = LocalFolderManager::open(&folders_path);
     let remote_hub = RemoteControlHub::new(config.port);
+    let vosk_cache = VoskCacheManager::new(&config.data_dir);
 
     let state = AppState {
         bible,
         folders,
         remote_hub: remote_hub.clone(),
+        vosk_cache: vosk_cache.clone(),
     };
 
     let bind_addr = SocketAddr::from(([0, 0, 0, 0], config.port));
@@ -443,6 +457,12 @@ pub async fn start_server(
             app.into_make_service_with_connect_info::<SocketAddr>(),
         )
         .await;
+    });
+
+    // Warm the offline Vosk speech model cache in the background on desktop startup
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        vosk_cache.spawn_warmup();
     });
 
     Ok((local_addr, handle))

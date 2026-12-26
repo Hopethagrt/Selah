@@ -19,6 +19,8 @@ export type ShortcutActionId =
   | 'nav.lastSlide'
   | 'nav.nextSegment'
   | 'nav.prevSegment'
+  | 'scripture.prev'
+  | 'scripture.next'
   | 'nav.view1'
   | 'nav.view2'
   | 'nav.view3'
@@ -75,6 +77,7 @@ export interface ShortcutDefinition {
   defaultCombo: string;
   altCombo?: string;
   allowInInput?: boolean;
+  editorOnly?: boolean;
   readOnlyPattern?: boolean;
   browserReservedNote?: string;
 }
@@ -161,6 +164,7 @@ export const FREESHOW_SHORTCUTS: ShortcutDefinition[] = [
     category: 'output',
     defaultCombo: 'Mod+O',
     altCombo: 'F5',
+    browserReservedNote: 'Some browsers reserve Ctrl/Cmd+O for Open File; F5 works directly',
   },
   {
     id: 'output.resync',
@@ -224,6 +228,20 @@ export const FREESHOW_SHORTCUTS: ShortcutDefinition[] = [
     description: 'Move up to the previous segment in the Run of Show',
     category: 'navigation',
     defaultCombo: 'ArrowUp',
+  },
+  {
+    id: 'scripture.prev',
+    label: 'Previous Scripture Verse (Live)',
+    description: 'Select the previous verse and project it directly to Main Output (Ctrl + ←)',
+    category: 'navigation',
+    defaultCombo: 'Mod+ArrowLeft',
+  },
+  {
+    id: 'scripture.next',
+    label: 'Next Scripture Verse (Live)',
+    description: 'Select the next verse and project it directly to Main Output (Ctrl + →)',
+    category: 'navigation',
+    defaultCombo: 'Mod+ArrowRight',
   },
   {
     id: 'nav.view1',
@@ -303,14 +321,14 @@ export const FREESHOW_SHORTCUTS: ShortcutDefinition[] = [
     label: 'Previous Dock Tab',
     description: 'Cycle backward through Scriptures, Slides, and Songs',
     category: 'navigation',
-    defaultCombo: 'Mod+ArrowLeft',
+    defaultCombo: 'Mod+Alt+ArrowLeft',
   },
   {
     id: 'nav.drawerNext',
     label: 'Next Dock Tab',
     description: 'Cycle forward through Scriptures, Slides, and Songs',
     category: 'navigation',
-    defaultCombo: 'Mod+ArrowRight',
+    defaultCombo: 'Mod+Alt+ArrowRight',
   },
   {
     id: 'nav.categoryPrev',
@@ -370,58 +388,51 @@ export const FREESHOW_SHORTCUTS: ShortcutDefinition[] = [
   {
     id: 'song.verse',
     label: 'Jump to Verse',
-    description: 'Type V, V1, V2… then Enter during a song to jump instantly',
+    description: 'Type V, V1, V2… then Enter during a song, or bind a custom key',
     category: 'song',
     defaultCombo: 'V# + Enter',
-    readOnlyPattern: true,
   },
   {
     id: 'song.chorus',
     label: 'Jump to Chorus',
-    description: 'Type C, C1, C2… then Enter during a song to jump instantly',
+    description: 'Type C, C1, C2… then Enter during a song, or bind a custom key',
     category: 'song',
     defaultCombo: 'C# + Enter',
-    readOnlyPattern: true,
   },
   {
     id: 'song.preChorus',
     label: 'Jump to Pre-Chorus',
-    description: 'Type P or P1… then Enter to jump to the Pre-Chorus slide',
+    description: 'Type P or P1… then Enter during a song, or bind a custom key',
     category: 'song',
     defaultCombo: 'P# + Enter',
-    readOnlyPattern: true,
   },
   {
     id: 'song.bridge',
     label: 'Jump to Bridge',
-    description: 'Type B or B1… then Enter to jump to the Bridge slide',
+    description: 'Type B or B1… then Enter during a song, or bind a custom key',
     category: 'song',
     defaultCombo: 'B# + Enter',
-    readOnlyPattern: true,
   },
   {
     id: 'song.intro',
     label: 'Jump to Intro',
-    description: 'Type I then Enter to jump to the Intro slide',
+    description: 'Type I then Enter during a song, or bind a custom key',
     category: 'song',
     defaultCombo: 'I + Enter',
-    readOnlyPattern: true,
   },
   {
     id: 'song.outro',
     label: 'Jump to Outro',
-    description: 'Type O then Enter to jump to the Outro slide',
+    description: 'Type O then Enter during a song, or bind a custom key',
     category: 'song',
     defaultCombo: 'O + Enter',
-    readOnlyPattern: true,
   },
   {
     id: 'song.tag',
     label: 'Jump to Tag',
-    description: 'Type T then Enter to jump to the Tag / Ending slide',
+    description: 'Type T then Enter during a song, or bind a custom key',
     category: 'song',
     defaultCombo: 'T + Enter',
-    readOnlyPattern: true,
   },
 
   // Editing & Clipboard
@@ -489,6 +500,7 @@ export const FREESHOW_SHORTCUTS: ShortcutDefinition[] = [
     category: 'editing',
     defaultCombo: 'Mod+B',
     allowInInput: true,
+    editorOnly: true,
   },
   {
     id: 'edit.italic',
@@ -497,6 +509,7 @@ export const FREESHOW_SHORTCUTS: ShortcutDefinition[] = [
     category: 'editing',
     defaultCombo: 'Mod+I',
     allowInInput: true,
+    editorOnly: true,
   },
   {
     id: 'edit.underline',
@@ -505,6 +518,7 @@ export const FREESHOW_SHORTCUTS: ShortcutDefinition[] = [
     category: 'editing',
     defaultCombo: 'Mod+U',
     allowInInput: true,
+    editorOnly: true,
   },
 
   // General
@@ -572,13 +586,67 @@ export function isMacPlatform(): boolean {
 const KEY_NORMALIZE_MAP: Record<string, string> = {
   ' ': 'Space',
   Spacebar: 'Space',
+  space: 'Space',
   Esc: 'Escape',
+  esc: 'Escape',
   Left: 'ArrowLeft',
+  left: 'ArrowLeft',
   Right: 'ArrowRight',
+  right: 'ArrowRight',
   Up: 'ArrowUp',
+  up: 'ArrowUp',
   Down: 'ArrowDown',
+  down: 'ArrowDown',
   Del: 'Delete',
+  del: 'Delete',
+  Comma: ',',
+  comma: ',',
+  Period: '.',
+  period: '.',
+  Lt: '<',
+  lt: '<',
+  LessThan: '<',
+  lessthan: '<',
+  Gt: '>',
+  gt: '>',
+  GreaterThan: '>',
+  greaterthan: '>',
+  Slash: '/',
+  slash: '/',
+  Plus: '+',
+  plus: '+',
+  Minus: '-',
+  minus: '-',
 };
+
+const IMPLIED_SHIFT_KEYS = new Set([
+  '<',
+  '>',
+  '?',
+  '!',
+  '@',
+  '#',
+  '$',
+  '%',
+  '^',
+  '&',
+  '*',
+  '(',
+  ')',
+  '_',
+  '+',
+  '{',
+  '}',
+  '|',
+  ':',
+  '"',
+  '~',
+]);
+
+export function isSongJumpPatternCombo(combo: string | null | undefined): boolean {
+  if (!combo) return false;
+  return combo.includes('# + ') || /^[VCBPIOT]\s*\+\s*Enter$/i.test(combo.trim());
+}
 
 export function isModifierOnlyKey(key: string): boolean {
   return key === 'Control' || key === 'Meta' || key === 'Alt' || key === 'Shift';
@@ -589,30 +657,71 @@ export function eventToCombo(e: KeyboardEvent): string | null {
   const parts: string[] = [];
   if (e.metaKey || e.ctrlKey) parts.push('Mod');
   if (e.altKey) parts.push('Alt');
-  // Preserve Shift unless the key itself is an implied shifted symbol like '?'
-  if (e.shiftKey && e.key !== '?') parts.push('Shift');
+  // Preserve Shift unless the key itself is already an implied shifted symbol (e.g. '<', '>', '?')
+  if (e.shiftKey && !IMPLIED_SHIFT_KEYS.has(e.key)) parts.push('Shift');
 
   let key = KEY_NORMALIZE_MAP[e.key] ?? e.key;
   if (key.length === 1) {
     key = key.toUpperCase();
   }
   parts.push(key);
-  return parts.join('+');
+  return normalizeCombo(parts.join('+')) || null;
 }
 
 export function normalizeCombo(combo: string | null | undefined): string {
   if (!combo) return '';
-  return combo
-    .split('+')
-    .map((p) => {
-      const trimmed = p.trim();
-      if (/^(cmd|ctrl|control|meta|mod)$/i.test(trimmed)) return 'Mod';
-      if (/^(opt|option|alt)$/i.test(trimmed)) return 'Alt';
-      if (/^shift$/i.test(trimmed)) return 'Shift';
-      if (trimmed.length === 1) return trimmed.toUpperCase();
-      return KEY_NORMALIZE_MAP[trimmed] ?? trimmed;
-    })
-    .join('+');
+  const cleaned = combo.trim();
+  if (!cleaned) return '';
+  if (isSongJumpPatternCombo(cleaned)) return cleaned;
+
+  // Split on '+' while preserving a literal '+' key at the end (e.g. "Ctrl + +")
+  const rawTokens = cleaned.endsWith('++')
+    ? [...cleaned.slice(0, -2).split('+'), '+']
+    : cleaned.split('+');
+
+  let hasMod = false;
+  let hasAlt = false;
+  let hasShift = false;
+  let mainKey = '';
+
+  for (const part of rawTokens) {
+    const trimmed = part.trim().replace(/^["'`]+|["'`]+$/g, '');
+    if (!trimmed) continue;
+    if (/^(cmd|command|ctrl|control|meta|mod)$/i.test(trimmed)) {
+      hasMod = true;
+      continue;
+    }
+    if (/^(opt|option|alt)$/i.test(trimmed)) {
+      hasAlt = true;
+      continue;
+    }
+    if (/^shift$/i.test(trimmed)) {
+      hasShift = true;
+      continue;
+    }
+    const mapped = KEY_NORMALIZE_MAP[trimmed] ?? KEY_NORMALIZE_MAP[trimmed.toLowerCase()] ?? trimmed;
+    mainKey = mapped.length === 1 ? mapped.toUpperCase() : mapped;
+  }
+
+  if (!mainKey) return '';
+
+  // Map Shift + , -> < and Shift + . -> > so manual "Ctrl+Shift+." and "Ctrl+>" match identically
+  if (hasShift && mainKey === ',') {
+    mainKey = '<';
+    hasShift = false;
+  } else if (hasShift && mainKey === '.') {
+    mainKey = '>';
+    hasShift = false;
+  } else if (hasShift && IMPLIED_SHIFT_KEYS.has(mainKey)) {
+    hasShift = false;
+  }
+
+  const out: string[] = [];
+  if (hasMod) out.push('Mod');
+  if (hasAlt) out.push('Alt');
+  if (hasShift) out.push('Shift');
+  out.push(mainKey);
+  return out.join('+');
 }
 
 export function formatComboTokens(combo: string | null | undefined, mac = isMacPlatform()): string[] {
@@ -642,7 +751,16 @@ export function loadShortcutOverrides(): Partial<Record<ShortcutActionId, string
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return {};
-    return parsed as Partial<Record<ShortcutActionId, string | null>>;
+    const normalized: Partial<Record<ShortcutActionId, string | null>> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (v === null) {
+        normalized[k as ShortcutActionId] = null;
+      } else if (typeof v === 'string') {
+        const clean = normalizeCombo(v);
+        if (clean) normalized[k as ShortcutActionId] = clean;
+      }
+    }
+    return normalized;
   } catch {
     return {};
   }
@@ -694,38 +812,43 @@ export function getEffectiveCombo(
   return def.defaultCombo;
 }
 
-const EDITOR_ONLY_SHORTCUT_IDS = new Set<ShortcutActionId>([
-  'edit.bold',
-  'edit.italic',
-  'edit.underline',
-]);
-
 export function detectShortcutConflicts(
   overrides: Partial<Record<ShortcutActionId, string | null>>,
 ): Map<ShortcutActionId, string[]> {
   const byCombo = new Map<string, ShortcutDefinition[]>();
-  for (const def of FREESHOW_SHORTCUTS) {
-    if (def.readOnlyPattern) continue;
-    const combo = normalizeCombo(getEffectiveCombo(def, overrides));
-    if (!combo) continue;
+  const register = (comboRaw: string | null | undefined, def: ShortcutDefinition) => {
+    const combo = normalizeCombo(comboRaw);
+    if (!combo || isSongJumpPatternCombo(combo)) return;
     const list = byCombo.get(combo) ?? [];
-    list.push(def);
+    if (!list.some((d) => d.id === def.id)) list.push(def);
     byCombo.set(combo, list);
+  };
+
+  for (const def of FREESHOW_SHORTCUTS) {
+    const isCustom = Object.prototype.hasOwnProperty.call(overrides, def.id);
+    register(getEffectiveCombo(def, overrides), def);
+    if (!isCustom && def.altCombo) {
+      register(def.altCombo, def);
+    }
   }
 
   const conflicts = new Map<ShortcutActionId, string[]>();
   byCombo.forEach((defs) => {
     if (defs.length < 2) return;
     for (const def of defs) {
-      const defIsEditorOnly = EDITOR_ONLY_SHORTCUT_IDS.has(def.id);
+      const defIsEditorOnly = Boolean(def.editorOnly);
       const others = defs
         .filter((d) => {
           if (d.id === def.id) return false;
-          // Allow inline rich-text Mod+B/I/U inside editors without flagging global Mod+I import
-          return defIsEditorOnly === EDITOR_ONLY_SHORTCUT_IDS.has(d.id);
+          // Inline rich-text Mod+B/I/U only run inside text inputs, never shadowing global shortcuts
+          return defIsEditorOnly === Boolean(d.editorOnly);
         })
         .map((d) => d.label);
-      if (others.length > 0) conflicts.set(def.id, others);
+      if (others.length > 0) {
+        const existing = new Set(conflicts.get(def.id) ?? []);
+        others.forEach((label) => existing.add(label));
+        conflicts.set(def.id, Array.from(existing));
+      }
     }
   });
   return conflicts;

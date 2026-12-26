@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod windows_display;
+
 use serde::Serialize;
 use std::sync::Mutex;
 use tauri::{
@@ -10,23 +12,14 @@ use tauri::{
 };
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use windows_display::{
+    collect_displays, open_system_settings, start_display_watcher, DesktopMonitorInfo,
+    DisplayTopologyPayload,
+};
 
 struct DesktopServerState {
     base_url: Mutex<String>,
     server_port: Mutex<u16>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DesktopMonitorInfo {
-    pub index: usize,
-    pub name: String,
-    pub x: i32,
-    pub y: i32,
-    pub width: u32,
-    pub height: u32,
-    pub scale_factor: f64,
-    pub is_primary: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -36,41 +29,8 @@ pub struct DesktopInfoPayload {
     pub platform: &'static str,
     pub server_url: String,
     pub server_port: u16,
+    pub topology: String,
     pub monitors: Vec<DesktopMonitorInfo>,
-}
-
-fn collect_monitors(app: &AppHandle) -> Vec<DesktopMonitorInfo> {
-    let primary_pos = app
-        .primary_monitor()
-        .ok()
-        .flatten()
-        .map(|m| *m.position());
-    let Ok(list) = app.available_monitors() else {
-        return Vec::new();
-    };
-    list.into_iter()
-        .enumerate()
-        .map(|(index, m)| {
-            let pos = *m.position();
-            let size = *m.size();
-            let is_primary = primary_pos
-                .map(|p| p.x == pos.x && p.y == pos.y)
-                .unwrap_or(index == 0);
-            DesktopMonitorInfo {
-                index,
-                name: m
-                    .name()
-                    .map(|n| n.to_string())
-                    .unwrap_or_else(|| format!("Display {}", index + 1)),
-                x: pos.x,
-                y: pos.y,
-                width: size.width,
-                height: size.height,
-                scale_factor: m.scale_factor(),
-                is_primary,
-            }
-        })
-        .collect()
 }
 
 fn open_or_place_display_window(
@@ -80,7 +40,7 @@ fn open_or_place_display_window(
     route: &str,
     base_url: &str,
     monitor: Option<&DesktopMonitorInfo>,
-    fullscreen_if_external: bool,
+    fullscreen: bool,
 ) -> Result<(), String> {
     let full_url = format!("{}{}", base_url.trim_end_matches('/'), route);
     let parsed_url: tauri::Url = full_url.parse().map_err(|e| format!("Invalid URL: {e}"))?;
@@ -90,9 +50,12 @@ fn open_or_place_display_window(
             let _ = existing.set_fullscreen(false);
             let _ = existing.set_position(PhysicalPosition::new(mon.x, mon.y));
             let _ = existing.set_size(PhysicalSize::new(mon.width, mon.height));
-            if fullscreen_if_external && !mon.is_primary {
+            let _ = existing.set_decorations(!fullscreen);
+            if fullscreen {
                 let _ = existing.set_fullscreen(true);
             }
+        } else if fullscreen {
+            let _ = existing.set_fullscreen(true);
         }
         let _ = existing.show();
         let _ = existing.set_focus();
@@ -104,7 +67,7 @@ fn open_or_place_display_window(
         .resizable(true);
 
     if let Some(mon) = monitor {
-        if fullscreen_if_external && !mon.is_primary {
+        if fullscreen {
             builder = builder
                 .position(f64::from(mon.x), f64::from(mon.y))
                 .inner_size(f64::from(mon.width), f64::from(mon.height))
@@ -132,18 +95,25 @@ fn get_desktop_info(
 ) -> DesktopInfoPayload {
     let server_url = state.base_url.lock().map(|g| g.clone()).unwrap_or_default();
     let server_port = state.server_port.lock().map(|g| *g).unwrap_or(3000);
+    let payload = collect_displays(&app);
     DesktopInfoPayload {
         desktop: true,
         platform: std::env::consts::OS,
         server_url,
         server_port,
-        monitors: collect_monitors(&app),
+        topology: payload.topology,
+        monitors: payload.monitors,
     }
 }
 
 #[tauri::command]
 fn list_monitors(app: AppHandle) -> Vec<DesktopMonitorInfo> {
-    collect_monitors(&app)
+    collect_displays(&app).monitors
+}
+
+#[tauri::command]
+fn get_display_topology(app: AppHandle) -> DisplayTopologyPayload {
+    collect_displays(&app)
 }
 
 #[tauri::command]
@@ -151,16 +121,36 @@ fn open_projection_displays(
     app: AppHandle,
     state: State<'_, DesktopServerState>,
     target: String,
-) -> Result<Vec<DesktopMonitorInfo>, String> {
+    display_id: Option<String>,
+    fullscreen: Option<bool>,
+) -> Result<DisplayTopologyPayload, String> {
     let base_url = state.base_url.lock().map(|g| g.clone()).unwrap_or_default();
-    let monitors = collect_monitors(&app);
+    let payload = collect_displays(&app);
+    let monitors = &payload.monitors;
 
     let externals: Vec<&DesktopMonitorInfo> =
         monitors.iter().filter(|m| !m.is_primary).collect();
     let primary = monitors.iter().find(|m| m.is_primary).or_else(|| monitors.first());
 
-    let audience_mon = externals.first().copied().or(primary);
-    let stage_mon = externals.get(1).copied().or(externals.first().copied()).or(primary);
+    let selected = display_id
+        .as_deref()
+        .and_then(|id| monitors.iter().find(|m| m.id == id || m.name == id));
+
+    let audience_mon = selected.or_else(|| externals.first().copied()).or(primary);
+    let stage_mon = if target == "stage" && selected.is_some() {
+        selected
+    } else {
+        externals
+            .get(1)
+            .copied()
+            .or_else(|| externals.first().copied())
+            .or(primary)
+    };
+
+    let aud_fullscreen = fullscreen.unwrap_or_else(|| {
+        audience_mon.map(|m| !m.is_primary).unwrap_or(false)
+    });
+    let stage_fullscreen = fullscreen.unwrap_or(externals.len() >= 2 && target == "both");
 
     match target.as_str() {
         "audience" => {
@@ -171,7 +161,7 @@ fn open_projection_displays(
                 "/audience",
                 &base_url,
                 audience_mon,
-                true,
+                aud_fullscreen,
             )?;
         }
         "stage" => {
@@ -182,7 +172,7 @@ fn open_projection_displays(
                 "/stage",
                 &base_url,
                 stage_mon,
-                externals.len() >= 2,
+                stage_fullscreen,
             )?;
         }
         _ => {
@@ -193,7 +183,7 @@ fn open_projection_displays(
                 "/audience",
                 &base_url,
                 audience_mon,
-                true,
+                aud_fullscreen,
             )?;
             open_or_place_display_window(
                 &app,
@@ -207,7 +197,46 @@ fn open_projection_displays(
         }
     }
 
-    Ok(monitors)
+    Ok(payload)
+}
+
+#[tauri::command]
+fn set_projection_window_fullscreen(
+    app: AppHandle,
+    label: String,
+    fullscreen: bool,
+) -> Result<bool, String> {
+    let target_label = if label == "stage" { "stage" } else { "audience" };
+    if let Some(win) = app.get_webview_window(target_label) {
+        let _ = win.set_decorations(!fullscreen);
+        win.set_fullscreen(fullscreen).map_err(|e| e.to_string())?;
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
+#[tauri::command]
+fn close_projection_display(app: AppHandle, target: String) -> Result<bool, String> {
+    let labels: Vec<&str> = match target.as_str() {
+        "audience" => vec!["audience"],
+        "stage" => vec!["stage"],
+        _ => vec!["audience", "stage"],
+    };
+    let mut closed = false;
+    for label in labels {
+        if let Some(win) = app.get_webview_window(label) {
+            let _ = win.set_fullscreen(false);
+            win.close().map_err(|e| e.to_string())?;
+            closed = true;
+        }
+    }
+    Ok(closed)
+}
+
+#[tauri::command]
+fn open_windows_settings(section: String) -> Result<(), String> {
+    open_system_settings(&section)
 }
 
 #[tauri::command]
@@ -304,7 +333,7 @@ fn setup_system_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> 
             }
             "auto_displays" => {
                 let state = app.state::<DesktopServerState>();
-                let _ = open_projection_displays(app.clone(), state, "both".to_string());
+                let _ = open_projection_displays(app.clone(), state, "both".to_string(), None, None);
             }
             "next_slide" => {
                 let _ = app.emit(
@@ -409,7 +438,6 @@ pub fn run() {
                             let _ = main_win.navigate(parsed);
                         }
                     }
-                    // Keep tokio runtime alive in background thread
                     std::thread::spawn(move || {
                         rt.block_on(std::future::pending::<()>());
                     });
@@ -417,13 +445,18 @@ pub fn run() {
             }
 
             setup_default_global_hotkeys(&handle);
+            start_display_watcher(handle.clone());
             let _ = setup_system_tray(&handle);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             get_desktop_info,
             list_monitors,
+            get_display_topology,
             open_projection_displays,
+            set_projection_window_fullscreen,
+            close_projection_display,
+            open_windows_settings,
             pick_local_folder,
             register_global_hotkeys,
         ])

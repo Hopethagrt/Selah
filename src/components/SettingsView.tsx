@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
+  ChevronDown,
   Cpu,
   Download,
   FolderPlus,
@@ -9,6 +11,7 @@ import {
   Lock,
   Monitor,
   Moon,
+  Pencil,
   Redo2,
   RefreshCw,
   RotateCcw,
@@ -21,12 +24,21 @@ import {
   X,
 } from 'lucide-react';
 import type { DesktopMonitorInfo } from '../utils/desktopBridge';
+import { CompactActionMenu } from './CompactActionMenu';
+import { DisplaysSettingsPanel } from './DisplaysSettingsPanel';
+import { DEFAULT_DISPLAY_SETTINGS } from '../utils/displayManager';
 import type {
+  AudioOutputDeviceInfo,
+  DisplayErrorCode,
+  DisplaySettingsState,
+  DisplayTopology,
+  MediaSlideRef,
   OutputLayersState,
   ServiceHistoryEntry,
   SettingsTab,
   ShortcutCategory,
   ThemeMode,
+  WirelessCastStatus,
 } from '../types';
 import {
   FREESHOW_SHORTCUTS,
@@ -36,6 +48,7 @@ import {
   formatComboTokens,
   getEffectiveCombo,
   isMacPlatform,
+  normalizeCombo,
   type ShortcutActionId,
   type ShortcutPrefs,
 } from '../utils/shortcuts';
@@ -61,11 +74,35 @@ interface SettingsViewProps {
   onNotify: (msg: string) => void;
   isDesktop?: boolean;
   monitors?: DesktopMonitorInfo[];
+  displayTopology?: DisplayTopology;
+  displaySettings?: DisplaySettingsState;
+  isProjectingAudience?: boolean;
+  isProjectingStage?: boolean;
+  isAudienceFullscreen?: boolean;
+  isScanningDisplays?: boolean;
+  audioDevices?: AudioOutputDeviceInfo[];
+  wirelessStatus?: WirelessCastStatus;
+  wirelessDeviceLabel?: string | null;
+  displayError?: { code: DisplayErrorCode; message: string } | null;
+  onDismissDisplayError?: () => void;
+  onUpdateDisplaySettings?: (patch: Partial<DisplaySettingsState>) => void;
   onAutoPlaceDisplays?: (target: 'audience' | 'stage' | 'both') => void;
+  onStopProjection?: (target: 'audience' | 'stage' | 'both') => void;
+  onToggleAudienceFullscreen?: () => void;
   onRefreshDisplays?: () => void;
+  onRefreshAudio?: () => void;
+  onOpenWindowsDisplaySettings?: () => void;
+  onLaunchWindowsCast?: () => void;
+  onStartBrowserCast?: () => void;
+  onStopWirelessCast?: () => void;
   onLinkLocalFolder?: () => void;
   localFoldersCount?: number;
   localAssetsCount?: number;
+  backgroundMedia?: MediaSlideRef | null;
+  backgroundOverlayOpacity?: number;
+  onSetBackgroundMedia?: (mediaRef: MediaSlideRef | null) => void;
+  onChangeBackgroundOpacity?: (opacity: number) => void;
+  onUploadBackgroundImage?: (file: File) => void;
 }
 
 function KeycapCluster({ combo, mac }: { combo: string | null; mac: boolean }) {
@@ -110,17 +147,61 @@ export function SettingsView({
   onNotify,
   isDesktop = false,
   monitors = [],
+  displayTopology = 'single',
+  displaySettings = DEFAULT_DISPLAY_SETTINGS,
+  isProjectingAudience = false,
+  isProjectingStage = false,
+  isAudienceFullscreen = false,
+  isScanningDisplays = false,
+  audioDevices = [],
+  wirelessStatus = 'idle',
+  wirelessDeviceLabel = null,
+  displayError = null,
+  onDismissDisplayError,
+  onUpdateDisplaySettings,
   onAutoPlaceDisplays,
+  onStopProjection,
+  onToggleAudienceFullscreen,
   onRefreshDisplays,
+  onRefreshAudio,
+  onOpenWindowsDisplaySettings,
+  onLaunchWindowsCast,
+  onStartBrowserCast,
+  onStopWirelessCast,
   onLinkLocalFolder,
   localFoldersCount = 0,
   localAssetsCount = 0,
+  backgroundMedia = null,
+  backgroundOverlayOpacity = 0.45,
+  onSetBackgroundMedia,
+  onChangeBackgroundOpacity,
+  onUploadBackgroundImage,
 }: SettingsViewProps) {
   const mac = useMemo(() => isMacPlatform(), []);
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'all' | ShortcutCategory>('all');
   const [recordingId, setRecordingId] = useState<ShortcutActionId | null>(null);
+  const [manualEditId, setManualEditId] = useState<ShortcutActionId | null>(null);
+  const [manualEditDraft, setManualEditDraft] = useState('');
   const importInputRef = useRef<HTMLInputElement | null>(null);
+
+  const commitManualEdit = (id: ShortcutActionId) => {
+    const trimmed = manualEditDraft.trim();
+    if (!trimmed) {
+      onUpdateOverride(id, null);
+      setManualEditId(null);
+      setManualEditDraft('');
+      return;
+    }
+    const normalized = normalizeCombo(trimmed);
+    if (!normalized) {
+      onNotify('Enter a shortcut like Ctrl + >, Alt + Right, or F8');
+      return;
+    }
+    onUpdateOverride(id, normalized);
+    setManualEditId(null);
+    setManualEditDraft('');
+  };
 
   const conflicts = useMemo(
     () => detectShortcutConflicts(shortcutOverrides),
@@ -211,6 +292,7 @@ export function SettingsView({
 
   const tabs: Array<{ id: SettingsTab; label: string; icon: typeof SlidersHorizontal }> = [
     { id: 'general', label: 'General', icon: SlidersHorizontal },
+    { id: 'displays', label: 'Displays', icon: Monitor },
     { id: 'shortcuts', label: 'Shortcuts', icon: Keyboard },
     { id: 'history', label: 'History', icon: History },
   ];
@@ -363,25 +445,27 @@ export function SettingsView({
                   </p>
                 </div>
               </div>
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <div className="flex items-center gap-1.5 shrink-0">
                 {onRefreshDisplays && (
                   <button
                     type="button"
                     onClick={onRefreshDisplays}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E6E6EB] dark:border-[#2A2A32] bg-[#F7F7FA] dark:bg-[#18181D] text-xs font-medium text-[#111114] dark:text-white hover:bg-[#EFEFF4] dark:hover:bg-[#222228] whitespace-nowrap shrink-0"
+                    title="Refresh Displays"
+                    aria-label="Refresh Displays"
+                    className="p-2 rounded-lg border border-[#E6E6EB] dark:border-[#2A2A32] bg-[#F7F7FA] dark:bg-[#18181D] text-[#111114] dark:text-white hover:bg-[#EFEFF4] dark:hover:bg-[#222228] transition-colors shrink-0"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
-                    Refresh Displays
                   </button>
                 )}
                 {onAutoPlaceDisplays && (
                   <button
                     type="button"
                     onClick={() => onAutoPlaceDisplays('both')}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#141417] dark:bg-[#B5E635] text-white dark:text-[#0B0B0D] text-xs font-semibold hover:opacity-90 whitespace-nowrap shrink-0"
+                    title="Auto-Place Audience & Stage"
+                    aria-label="Auto-Place Audience & Stage"
+                    className="p-2 rounded-lg bg-[#141417] dark:bg-[#B5E635] text-white dark:text-[#0B0B0D] hover:opacity-90 transition-opacity shrink-0"
                   >
                     <Tv className="w-3.5 h-3.5" />
-                    Auto-Place Audience &amp; Stage
                   </button>
                 )}
               </div>
@@ -401,11 +485,11 @@ export function SettingsView({
                       <div className="flex items-center gap-2 min-w-0">
                         <Monitor className="w-3.5 h-3.5 text-[#4D7C0F] dark:text-[#B5E635] shrink-0" />
                         <span className="text-xs font-medium text-[#111114] dark:text-white truncate">
-                          {m.name}
+                          {m.friendlyName || m.name}
                         </span>
                       </div>
                       <span className="text-[11px] font-mono-tabular text-[#6B6B76] dark:text-[#8B8B94] whitespace-nowrap shrink-0">
-                        {m.width}×{m.height} {m.isPrimary ? '· Primary' : '· External'}
+                        {m.width}×{m.height} · {m.isPrimary ? 'Primary' : 'External'}
                       </span>
                     </div>
                   ))}
@@ -428,10 +512,11 @@ export function SettingsView({
                 <button
                   type="button"
                   onClick={onLinkLocalFolder}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#E6E6EB] dark:border-[#2A2A32] bg-[#F7F7FA] dark:bg-[#18181D] text-xs font-medium text-[#111114] dark:text-white hover:bg-[#EFEFF4] dark:hover:bg-[#222228] whitespace-nowrap shrink-0"
+                  title="Link Local Media Folder"
+                  aria-label="Link Local Media Folder"
+                  className="p-2 rounded-lg border border-[#E6E6EB] dark:border-[#2A2A32] bg-[#F7F7FA] dark:bg-[#18181D] text-[#4D7C0F] dark:text-[#B5E635] hover:bg-[#EFEFF4] dark:hover:bg-[#222228] transition-colors shrink-0"
                 >
-                  <FolderPlus className="w-3.5 h-3.5 text-[#4D7C0F] dark:text-[#B5E635]" />
-                  Link Local Media Folder
+                  <FolderPlus className="w-4 h-4" />
                 </button>
               </div>
             )}
@@ -465,6 +550,40 @@ export function SettingsView({
             </p>
           </div>
         </div>
+      )}
+
+      {/* Displays Tab */}
+      {activeTab === 'displays' && (
+        <DisplaysSettingsPanel
+          isDesktop={isDesktop}
+          monitors={monitors}
+          topology={displayTopology}
+          settings={displaySettings}
+          isProjectingAudience={isProjectingAudience}
+          isProjectingStage={isProjectingStage}
+          isFullscreen={isAudienceFullscreen}
+          isScanning={isScanningDisplays}
+          audioDevices={audioDevices}
+          wirelessStatus={wirelessStatus}
+          wirelessDeviceLabel={wirelessDeviceLabel}
+          lastError={displayError}
+          onDismissError={() => onDismissDisplayError?.()}
+          onUpdateSettings={(patch) => onUpdateDisplaySettings?.(patch)}
+          onRefreshDisplays={() => onRefreshDisplays?.()}
+          onRefreshAudio={() => onRefreshAudio?.()}
+          onStartProjection={(target) => onAutoPlaceDisplays?.(target)}
+          onStopProjection={(target) => onStopProjection?.(target)}
+          onToggleFullscreen={() => onToggleAudienceFullscreen?.()}
+          onOpenWindowsDisplaySettings={() => onOpenWindowsDisplaySettings?.()}
+          onLaunchWindowsCast={() => onLaunchWindowsCast?.()}
+          onStartBrowserCast={() => onStartBrowserCast?.()}
+          onStopWirelessCast={() => onStopWirelessCast?.()}
+          backgroundMedia={backgroundMedia}
+          backgroundOverlayOpacity={backgroundOverlayOpacity}
+          onSetBackgroundMedia={onSetBackgroundMedia}
+          onChangeBackgroundOpacity={onChangeBackgroundOpacity}
+          onUploadBackgroundImage={onUploadBackgroundImage}
+        />
       )}
 
       {/* Shortcuts Tab */}
@@ -537,7 +656,7 @@ export function SettingsView({
 
           {/* Dense Single-Elevation Table */}
           <div className="flex-1 min-h-0 rounded-xl border border-[#E6E6EB] dark:border-[#242429] bg-white dark:bg-[#121216] overflow-hidden flex flex-col">
-            <div className="hidden sm:grid grid-cols-[1fr_110px_210px_130px] items-center gap-3 px-4 py-2.5 border-b border-[#E6E6EB] dark:border-[#1F1F24] bg-[#F7F7FA] dark:bg-[#16161B] text-[11px] font-medium text-[#6B6B76] dark:text-[#8B8B94] shrink-0">
+            <div className="hidden sm:grid grid-cols-[1fr_96px_220px_156px] items-center gap-3 px-4 py-2.5 border-b border-[#E6E6EB] dark:border-[#1F1F24] bg-[#F7F7FA] dark:bg-[#16161B] text-[11px] font-medium text-[#6B6B76] dark:text-[#8B8B94] shrink-0">
               <span>Action</span>
               <span>Category</span>
               <span>Binding</span>
@@ -574,7 +693,7 @@ export function SettingsView({
                   return (
                     <div
                       key={def.id}
-                      className={`px-4 py-2.5 flex flex-col sm:grid sm:grid-cols-[1fr_110px_210px_130px] sm:items-center gap-2 sm:gap-3 min-h-[42px] transition-colors ${
+                      className={`px-4 py-2.5 flex flex-col sm:grid sm:grid-cols-[1fr_96px_220px_156px] sm:items-center gap-2 sm:gap-3 min-h-[42px] transition-colors ${
                         isRecording
                           ? 'bg-[#ECFCCB]/40 dark:bg-[#B5E635]/8'
                           : 'hover:bg-[#F7F7FA]/80 dark:hover:bg-[#17171C]'
@@ -612,49 +731,115 @@ export function SettingsView({
                       </span>
 
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <KeycapCluster combo={effective} mac={mac} />
-                        {def.altCombo && !isCustom && (
+                        {manualEditId === def.id ? (
+                          <div className="flex items-center gap-1 w-full">
+                            <input
+                              type="text"
+                              autoFocus
+                              data-shortcut-editor="true"
+                              value={manualEditDraft}
+                              onChange={(e) => setManualEditDraft(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  commitManualEdit(def.id);
+                                } else if (e.key === 'Escape') {
+                                  e.preventDefault();
+                                  setManualEditId(null);
+                                  setManualEditDraft('');
+                                }
+                              }}
+                              placeholder="e.g. Ctrl + >"
+                              aria-label={`Manually edit shortcut for ${def.label}`}
+                              className="w-full min-w-[110px] px-2 py-1 rounded-md border border-[#4D7C0F] dark:border-[#B5E635] bg-white dark:bg-[#0F0F12] text-[11px] font-mono-tabular text-[#111114] dark:text-[#F4F4F6] focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => commitManualEdit(def.id)}
+                              title="Save shortcut"
+                              aria-label={`Save shortcut for ${def.label}`}
+                              className="p-1 rounded-md bg-[#141417] dark:bg-[#B5E635] text-white dark:text-[#0B0B0D] shrink-0"
+                            >
+                              <Check className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setManualEditId(null);
+                                setManualEditDraft('');
+                              }}
+                              title="Cancel edit"
+                              aria-label="Cancel manual edit"
+                              className="p-1 rounded-md border border-[#E6E6EB] dark:border-[#2A2A32] text-[#6B6B76] dark:text-[#8B8B94] hover:text-[#111114] dark:hover:text-white shrink-0"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ) : (
                           <>
-                            <span className="text-[11px] text-[#6B6B76] dark:text-[#787882]">
-                              /
-                            </span>
-                            <KeycapCluster combo={def.altCombo} mac={mac} />
+                            <KeycapCluster combo={effective} mac={mac} />
+                            {def.altCombo && !isCustom && (
+                              <>
+                                <span className="text-[11px] text-[#6B6B76] dark:text-[#787882]">
+                                  /
+                                </span>
+                                <KeycapCluster combo={def.altCombo} mac={mac} />
+                              </>
+                            )}
                           </>
                         )}
                       </div>
 
                       <div className="flex items-center sm:justify-end gap-1.5 shrink-0">
-                        {def.readOnlyPattern ? (
-                          <span className="text-[11px] text-[#6B6B76] dark:text-[#787882]">
-                            Pattern
-                          </span>
-                        ) : (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setRecordingId((cur) => (cur === def.id ? null : def.id))
-                              }
-                              className={`px-2.5 py-1 rounded-md border text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
-                                isRecording
-                                  ? 'border-[#4D7C0F] dark:border-[#B5E635] bg-[#ECFCCB] dark:bg-[#B5E635]/20 text-[#3F6212] dark:text-[#B5E635]'
-                                  : 'border-[#E6E6EB] dark:border-[#2A2A32] bg-[#F7F7FA] dark:bg-[#18181D] text-[#111114] dark:text-[#F4F4F6] hover:bg-[#EFEFF4] dark:hover:bg-[#222228]'
-                              }`}
-                            >
-                              {isRecording ? 'Listening...' : 'Record'}
-                            </button>
-                            {isCustom && (
-                              <button
-                                type="button"
-                                onClick={() => onResetOverride(def.id)}
-                                title="Reset to FreeShow default"
-                                aria-label={`Reset ${def.label} shortcut`}
-                                className="p-1.5 rounded-md border border-[#E6E6EB] dark:border-[#2A2A32] text-[#6B6B76] dark:text-[#8B8B94] hover:text-[#111114] dark:hover:text-white"
-                              >
-                                <RotateCcw className="w-3 h-3" />
-                              </button>
-                            )}
-                          </>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRecordingId(null);
+                            if (manualEditId === def.id) {
+                              setManualEditId(null);
+                              setManualEditDraft('');
+                            } else {
+                              setManualEditId(def.id);
+                              setManualEditDraft(
+                                effective ? formatComboTokens(effective, false).join(' + ') : '',
+                              );
+                            }
+                          }}
+                          title="Type shortcut manually"
+                          aria-label={`Manually edit ${def.label} shortcut`}
+                          className={`p-1.5 rounded-md border transition-colors shrink-0 ${
+                            manualEditId === def.id
+                              ? 'border-[#4D7C0F] dark:border-[#B5E635] bg-[#ECFCCB] dark:bg-[#B5E635]/20 text-[#3F6212] dark:text-[#B5E635]'
+                              : 'border-[#E6E6EB] dark:border-[#2A2A32] bg-[#F7F7FA] dark:bg-[#18181D] text-[#6B6B76] dark:text-[#8B8B94] hover:text-[#111114] dark:hover:text-white'
+                          }`}
+                        >
+                          <Pencil className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setManualEditId(null);
+                            setManualEditDraft('');
+                            setRecordingId((cur) => (cur === def.id ? null : def.id));
+                          }}
+                          className={`px-2.5 py-1 rounded-md border text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
+                            isRecording
+                              ? 'border-[#4D7C0F] dark:border-[#B5E635] bg-[#ECFCCB] dark:bg-[#B5E635]/20 text-[#3F6212] dark:text-[#B5E635]'
+                              : 'border-[#E6E6EB] dark:border-[#2A2A32] bg-[#F7F7FA] dark:bg-[#18181D] text-[#111114] dark:text-[#F4F4F6] hover:bg-[#EFEFF4] dark:hover:bg-[#222228]'
+                          }`}
+                        >
+                          {isRecording ? 'Listening...' : 'Record'}
+                        </button>
+                        {isCustom && (
+                          <button
+                            type="button"
+                            onClick={() => onResetOverride(def.id)}
+                            title="Reset to default"
+                            aria-label={`Reset ${def.label} shortcut`}
+                            className="p-1.5 rounded-md border border-[#E6E6EB] dark:border-[#2A2A32] text-[#6B6B76] dark:text-[#8B8B94] hover:text-[#111114] dark:hover:text-white"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                          </button>
                         )}
                       </div>
                     </div>
@@ -671,7 +856,7 @@ export function SettingsView({
               {conflicts.size > 0 ? ` · ${conflicts.size} conflict(s)` : ''}
             </p>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-2">
               <input
                 ref={importInputRef}
                 type="file"
@@ -683,31 +868,34 @@ export function SettingsView({
                   e.target.value = '';
                 }}
               />
-              <button
-                type="button"
-                onClick={handleExportKeymap}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-white dark:bg-[#141418] text-xs font-medium text-[#111114] dark:text-[#F4F4F6] hover:bg-[#EFEFF4] dark:hover:bg-[#1E1E24] whitespace-nowrap shrink-0"
-              >
-                <Download className="w-3.5 h-3.5" />
-                Export Keymap
-              </button>
-              <button
-                type="button"
-                onClick={() => importInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-white dark:bg-[#141418] text-xs font-medium text-[#111114] dark:text-[#F4F4F6] hover:bg-[#EFEFF4] dark:hover:bg-[#1E1E24] whitespace-nowrap shrink-0"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                Import Keymap
-              </button>
-              <button
-                type="button"
-                disabled={modifiedCount === 0}
-                onClick={onResetAllOverrides}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-white dark:bg-[#141418] text-xs font-medium text-[#111114] dark:text-[#F4F4F6] hover:bg-[#EFEFF4] dark:hover:bg-[#1E1E24] disabled:opacity-40 whitespace-nowrap shrink-0"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                Reset Defaults
-              </button>
+              <CompactActionMenu
+                label="Keymap actions"
+                triggerLabel="Actions"
+                triggerIcon={ChevronDown}
+                align="right"
+                items={[
+                  {
+                    id: 'export',
+                    label: 'Export Keymap JSON',
+                    icon: Download,
+                    onClick: handleExportKeymap,
+                  },
+                  {
+                    id: 'import',
+                    label: 'Import Keymap JSON',
+                    icon: Upload,
+                    onClick: () => importInputRef.current?.click(),
+                  },
+                  {
+                    id: 'reset',
+                    label: 'Reset to Defaults',
+                    icon: RotateCcw,
+                    disabled: modifiedCount === 0,
+                    danger: true,
+                    onClick: onResetAllOverrides,
+                  },
+                ]}
+              />
             </div>
           </div>
         </div>
@@ -720,24 +908,26 @@ export function SettingsView({
             <p className="text-xs text-[#6B6B76] dark:text-[#8B8B94]">
               Recent service edits ({undoStack.length} undo · {redoStack.length} redo)
             </p>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 disabled={undoStack.length === 0}
                 onClick={onUndo}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-white dark:bg-[#141418] text-xs font-medium text-[#111114] dark:text-white disabled:opacity-40 whitespace-nowrap shrink-0"
+                title="Undo"
+                aria-label="Undo"
+                className="p-2 rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-white dark:bg-[#141418] text-[#111114] dark:text-white disabled:opacity-40 shrink-0"
               >
                 <Undo2 className="w-3.5 h-3.5" />
-                Undo
               </button>
               <button
                 type="button"
                 disabled={redoStack.length === 0}
                 onClick={onRedo}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-white dark:bg-[#141418] text-xs font-medium text-[#111114] dark:text-white disabled:opacity-40 whitespace-nowrap shrink-0"
+                title="Redo"
+                aria-label="Redo"
+                className="p-2 rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-white dark:bg-[#141418] text-[#111114] dark:text-white disabled:opacity-40 shrink-0"
               >
                 <Redo2 className="w-3.5 h-3.5" />
-                Redo
               </button>
             </div>
           </div>

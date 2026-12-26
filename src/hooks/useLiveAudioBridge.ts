@@ -27,10 +27,15 @@ interface LiveConfig {
   voice?: string;
 }
 
-// Fast streaming Vosk small English acoustic model (~41 MB, CORS-enabled, cached permanently in Cache API)
+// Fast streaming Vosk small English acoustic model (~41 MB, chunked same-origin proxy + fallback, cached permanently in Cache API)
 const VOSK_CACHE_NAME = 'selahcue-vosk-models-v1';
-const VOSK_MODEL_URL =
+const VOSK_PROXY_URL = '/api/vosk-model';
+const VOSK_STATUS_URL = '/api/vosk-model/status';
+const VOSK_FALLBACK_URL =
   'https://ccoreilly.github.io/vosk-browser/models/vosk-model-small-en-us-0.15.tar.gz';
+const VOSK_MIN_MODEL_BYTES = 10_000_000;
+const VOSK_EXPECTED_BYTES = 41_184_862;
+const VOSK_DEFAULT_CHUNK_BYTES = 4 * 1024 * 1024;
 const SAMPLE_RATE = 16000;
 const CAPTURE_BUFFER_SIZE = 2048; // 128ms audio frame cadence for snappy streaming partials
 
@@ -70,14 +75,271 @@ function computeRms(samples: Float32Array): number {
   return Math.sqrt(sumSq / samples.length);
 }
 
-async function isVoskModelCached(): Promise<boolean> {
-  if (typeof caches === 'undefined') return false;
+async function readCachedVoskBlob(): Promise<Blob | null> {
+  if (typeof caches === 'undefined') return null;
   try {
     const cache = await caches.open(VOSK_CACHE_NAME);
-    const hit = await cache.match(VOSK_MODEL_URL);
-    return Boolean(hit);
+    for (const key of [VOSK_PROXY_URL, VOSK_FALLBACK_URL]) {
+      const hit = await cache.match(key);
+      if (!hit) continue;
+      const blob = await hit.blob();
+      if (blob.size >= VOSK_MIN_MODEL_BYTES) {
+        return blob;
+      }
+      await cache.delete(key);
+    }
   } catch {
-    return false;
+    // Ignore cache access issues
+  }
+  return null;
+}
+
+async function isVoskModelCached(): Promise<boolean> {
+  const blob = await readCachedVoskBlob();
+  return blob !== null;
+}
+
+async function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
+  await new Promise<void>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+async function fetchWithTimeout(
+  url: string,
+  parentSignal: AbortSignal,
+  timeoutMs: number,
+): Promise<{ res: Response; timedOut: () => boolean; clear: () => void }> {
+  const controller = new AbortController();
+  const onParentAbort = () => controller.abort();
+  parentSignal.addEventListener('abort', onParentAbort, { once: true });
+  let didTimeout = false;
+  const timer = window.setTimeout(() => {
+    didTimeout = true;
+    controller.abort();
+  }, timeoutMs);
+  const clear = () => {
+    window.clearTimeout(timer);
+    parentSignal.removeEventListener('abort', onParentAbort);
+  };
+  try {
+    const res = await fetch(url, {
+      signal: controller.signal,
+      cache: 'no-store',
+    });
+    return { res, timedOut: () => didTimeout, clear };
+  } catch (err) {
+    clear();
+    if (didTimeout) {
+      throw new Error('Speech model download timed out.');
+    }
+    throw err;
+  }
+}
+
+async function downloadViaSameOriginChunks(
+  signal: AbortSignal,
+  onProgress: (pct: number, cached: boolean) => void,
+): Promise<Blob> {
+  // 1. Ensure server has the model warmed on disk (short status polls avoid any proxy request timeout)
+  const warmupDeadline = Date.now() + 150_000;
+  let totalBytes = VOSK_EXPECTED_BYTES;
+  let chunkSize = VOSK_DEFAULT_CHUNK_BYTES;
+  let ready = false;
+
+  while (!signal.aborted && Date.now() < warmupDeadline) {
+    const { res, clear } = await fetchWithTimeout(VOSK_STATUS_URL, signal, 15_000);
+    let data: {
+      ready?: boolean;
+      downloadedBytes?: number;
+      totalBytes?: number;
+      chunkSize?: number;
+      error?: string | null;
+    };
+    try {
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      data = (await res.json()) as typeof data;
+    } finally {
+      clear();
+    }
+
+    if (typeof data.totalBytes === 'number' && data.totalBytes >= VOSK_MIN_MODEL_BYTES) {
+      totalBytes = data.totalBytes;
+    }
+    if (typeof data.chunkSize === 'number' && data.chunkSize >= 512 * 1024) {
+      chunkSize = data.chunkSize;
+    }
+
+    if (data.ready) {
+      ready = true;
+      break;
+    }
+    if (data.error) {
+      throw new Error(data.error);
+    }
+
+    const serverBytes = typeof data.downloadedBytes === 'number' ? data.downloadedBytes : 0;
+    const prepPct = Math.min(35, Math.max(1, Math.round((serverBytes / totalBytes) * 35)));
+    onProgress(prepPct, false);
+    await sleepWithAbort(450, signal);
+  }
+
+  if (!ready) {
+    throw new Error(
+      signal.aborted ? 'Model download canceled.' : 'Server speech cache timed out.',
+    );
+  }
+
+  onProgress(36, false);
+
+  // 2. Fetch model in small ~4 MiB slices so no response ever approaches proxy/gateway limits
+  const parts: ArrayBuffer[] = [];
+  let offset = 0;
+
+  while (offset < totalBytes) {
+    if (signal.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    const end = Math.min(totalBytes - 1, offset + chunkSize - 1);
+    const expectedLen = end - offset + 1;
+    let sliceBuf: ArrayBuffer | null = null;
+    let chunkErr: unknown = null;
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (signal.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      const { res, timedOut, clear } = await fetchWithTimeout(
+        `${VOSK_PROXY_URL}?start=${offset}&end=${end}`,
+        signal,
+        35_000,
+      );
+      try {
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const buf = await res.arrayBuffer();
+        if (buf.byteLength !== expectedLen) {
+          throw new Error(`Incomplete slice (${buf.byteLength}/${expectedLen} bytes).`);
+        }
+        sliceBuf = buf;
+        break;
+      } catch (err) {
+        chunkErr = timedOut() ? new Error('Speech model chunk download timed out.') : err;
+        if (signal.aborted) throw chunkErr;
+        if (attempt < 2) {
+          await sleepWithAbort(500 * (attempt + 1), signal);
+        }
+      } finally {
+        clear();
+      }
+    }
+
+    if (!sliceBuf) {
+      throw chunkErr instanceof Error ? chunkErr : new Error('Failed to download model slice.');
+    }
+
+    parts.push(sliceBuf);
+    offset = end + 1;
+    const pct = Math.min(98, Math.max(36, 36 + Math.round((offset / totalBytes) * 62)));
+    onProgress(pct, false);
+  }
+
+  const blob = new Blob(parts, { type: 'application/gzip' });
+  if (blob.size < VOSK_MIN_MODEL_BYTES || blob.size !== totalBytes) {
+    throw new Error('Downloaded speech model is incomplete.');
+  }
+  return blob;
+}
+
+async function downloadModelFromUrl(
+  url: string,
+  signal: AbortSignal,
+  onProgress: (pct: number, cached: boolean) => void,
+  stallTimeoutMs = 90_000,
+): Promise<Blob> {
+  const attemptController = new AbortController();
+  const onParentAbort = () => attemptController.abort();
+  signal.addEventListener('abort', onParentAbort, { once: true });
+
+  // Stall timer: abort only if connection or chunk stream stops advancing for stallTimeoutMs
+  let stallTimer: number | null = null;
+  let timedOut = false;
+  const resetStallTimer = () => {
+    if (stallTimer !== null) window.clearTimeout(stallTimer);
+    stallTimer = window.setTimeout(() => {
+      timedOut = true;
+      attemptController.abort();
+    }, stallTimeoutMs);
+  };
+
+  resetStallTimer();
+  try {
+    const res = await fetch(url, {
+      signal: attemptController.signal,
+      cache: 'no-store',
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+
+    const headerBytes = Number(res.headers.get('content-length') || 0);
+    const denom = headerBytes > 0 ? headerBytes : VOSK_EXPECTED_BYTES;
+
+    if (!res.body) {
+      const blob = await res.blob();
+      if (blob.size < VOSK_MIN_MODEL_BYTES) {
+        throw new Error('Downloaded speech model is incomplete.');
+      }
+      return blob;
+    }
+
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let loaded = 0;
+    let lastPct = -1;
+
+    while (true) {
+      const { done, value } = await reader.read();
+      resetStallTimer();
+      if (done) break;
+      if (value && value.byteLength > 0) {
+        chunks.push(value);
+        loaded += value.byteLength;
+        const pct = Math.min(98, Math.max(1, Math.round((loaded / denom) * 98)));
+        if (pct !== lastPct) {
+          lastPct = pct;
+          onProgress(pct, false);
+        }
+      }
+    }
+
+    const blob = new Blob(chunks as BlobPart[], { type: 'application/gzip' });
+    if (blob.size < VOSK_MIN_MODEL_BYTES) {
+      throw new Error('Downloaded speech model is incomplete.');
+    }
+    return blob;
+  } catch (err) {
+    if (timedOut) {
+      throw new Error('Speech model download timed out.');
+    }
+    throw err;
+  } finally {
+    if (stallTimer !== null) window.clearTimeout(stallTimer);
+    signal.removeEventListener('abort', onParentAbort);
   }
 }
 
@@ -85,74 +347,45 @@ async function fetchVoskModelBlob(
   signal: AbortSignal,
   onProgress: (pct: number, cached: boolean) => void,
 ): Promise<Blob> {
-  if (typeof caches !== 'undefined') {
+  const cachedBlob = await readCachedVoskBlob();
+  if (cachedBlob) {
+    onProgress(100, true);
+    return cachedBlob;
+  }
+
+  let blob: Blob | null = null;
+  let lastError: unknown = null;
+
+  try {
+    blob = await downloadViaSameOriginChunks(signal, onProgress);
+  } catch (err) {
+    lastError = err;
+    if (signal.aborted) throw err;
+  }
+
+  if (!blob && !signal.aborted) {
     try {
-      const cache = await caches.open(VOSK_CACHE_NAME);
-      const hit = await cache.match(VOSK_MODEL_URL);
-      if (hit) {
-        onProgress(100, true);
-        return await hit.blob();
-      }
-    } catch {
-      // Proceed to network fetch
+      blob = await downloadModelFromUrl(VOSK_FALLBACK_URL, signal, onProgress, 90_000);
+    } catch (err) {
+      lastError = err;
+      if (signal.aborted) throw err;
     }
   }
 
-  const res = await fetch(VOSK_MODEL_URL, { signal });
-  if (!res.ok) {
-    throw new Error(`Unable to download offline speech model (HTTP ${res.status}).`);
+  if (!blob) {
+    const rawMsg = lastError instanceof Error ? lastError.message : String(lastError || '');
+    const friendly =
+      rawMsg.toLowerCase().includes('failed to fetch') || !rawMsg
+        ? 'Unable to download offline speech model (network blocked or offline). Check your connection and retry.'
+        : `Unable to download offline speech model (${rawMsg}).`;
+    throw new Error(friendly);
   }
 
-  const totalBytes = Number(res.headers.get('content-length') || 0);
-  if (!res.body) {
-    const blob = await res.blob();
-    if (typeof caches !== 'undefined') {
-      try {
-        const cache = await caches.open(VOSK_CACHE_NAME);
-        await cache.put(
-          VOSK_MODEL_URL,
-          new Response(blob, {
-            headers: { 'Content-Type': 'application/gzip' },
-          }),
-        );
-      } catch {
-        // Ignore cache quota error
-      }
-    }
-    onProgress(100, false);
-    return blob;
-  }
-
-  const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let loaded = 0;
-  let lastPct = -1;
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value) {
-      chunks.push(value);
-      loaded += value.byteLength;
-      if (totalBytes > 0) {
-        const pct = Math.min(98, Math.round((loaded / totalBytes) * 100));
-        if (pct !== lastPct) {
-          lastPct = pct;
-          onProgress(pct, false);
-        }
-      } else if (lastPct < 0) {
-        lastPct = 10;
-        onProgress(10, false);
-      }
-    }
-  }
-
-  const blob = new Blob(chunks as BlobPart[], { type: 'application/gzip' });
   if (typeof caches !== 'undefined') {
     try {
       const cache = await caches.open(VOSK_CACHE_NAME);
       await cache.put(
-        VOSK_MODEL_URL,
+        VOSK_PROXY_URL,
         new Response(blob.slice(), {
           headers: { 'Content-Type': 'application/gzip' },
         }),
@@ -162,7 +395,7 @@ async function fetchVoskModelBlob(
     }
   }
 
-  onProgress(100, false);
+  onProgress(98, false);
   return blob;
 }
 
@@ -284,6 +517,9 @@ export function useLiveAudioBridge(options: UseLiveAudioBridgeOptions) {
         }
         const blobUrl = URL.createObjectURL(blob);
         modelBlobUrlRef.current = blobUrl;
+
+        setWhisperCached(true);
+        setWhisperProgress(99);
 
         // Lazy-load vosk-browser so initial page load avoids parsing ~5.8MB WASM wrapper until needed
         const { createModel } = await import('vosk-browser');

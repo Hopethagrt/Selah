@@ -7,7 +7,9 @@ import {
   Copy,
   Highlighter,
   Layers,
+  ListChecks,
   ListPlus,
+  Loader2,
   Play,
   Plus,
   Search,
@@ -26,11 +28,14 @@ import type {
   SlideItem,
 } from '../types';
 import { ResizableHeightBox, SplitPane } from './ResizablePanels';
+import type { ResolvedScriptureCommit } from '../utils/scriptureAutocomplete';
+import { ScriptureAutocompleteInput } from './ScriptureAutocompleteInput';
 
 interface Props {
   bible: ReturnType<typeof useOfflineBible>;
   segments: ServiceSegment[];
   onOpenTranslationsModal: () => void;
+  onPreviewScripture?: (slide: SlideItem, title: string, slides?: SlideItem[], slideIndex?: number) => void;
   onProjectScripture: (slide: SlideItem, title: string, slides?: SlideItem[], slideIndex?: number) => void;
   onQueueNewSegment: (title: string, slides: SlideItem[]) => void;
   onAppendToExistingSegment: (segmentId: string, slides: SlideItem[]) => void;
@@ -67,6 +72,7 @@ export function BibleLibraryView({
   bible,
   segments,
   onOpenTranslationsModal,
+  onPreviewScripture,
   onProjectScripture,
   onQueueNewSegment,
   onAppendToExistingSegment,
@@ -82,6 +88,14 @@ export function BibleLibraryView({
   const [copiedNotice, setCopiedNotice] = useState(false);
 
   const readerScrollRef = useRef<HTMLDivElement | null>(null);
+  const verseRowRefs = useRef<Map<number, HTMLDivElement | null>>(new Map());
+  const lastTapRef = useRef<{ key: string; at: number }>({ key: '', at: 0 });
+
+  useEffect(() => {
+    const first = bible.selectedVerses[0];
+    if (first === undefined) return;
+    verseRowRefs.current.get(first)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, [bible.selectedVerses, bible.prefs.lastBookNumber, bible.prefs.lastChapterNumber]);
 
   useEffect(() => {
     if (!appendTargetSegId || !segments.some((s) => s.id === appendTargetSegId)) {
@@ -127,9 +141,26 @@ export function BibleLibraryView({
     return map;
   }, [bible.highlights]);
 
-  const handleJumpReference = (e: FormEvent) => {
-    e.preventDefault();
-    const clean = refInput.trim();
+  const handleCommitScripture = (commit: ResolvedScriptureCommit) => {
+    bible.navigateTo(commit.book.bookNumber, commit.chapter, commit.selectedVerseNumbers);
+    const refLabel =
+      commit.startVerse && commit.endVerse && commit.endVerse !== commit.startVerse
+        ? `${commit.book.name} ${commit.chapter}:${commit.startVerse}-${commit.endVerse}`
+        : commit.startVerse
+          ? `${commit.book.name} ${commit.chapter}:${commit.startVerse}`
+          : `${commit.book.name} ${commit.chapter}`;
+    setRefInput(refLabel);
+    setRefFeedback(null);
+    if (commit.slides[0]) {
+      onProjectScripture(commit.slides[0], commit.title, commit.slides, 0);
+    }
+    if (!commit.startVerse) {
+      readerScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
+  const handleJumpReferenceText = (raw: string) => {
+    const clean = raw.trim();
     if (!clean) return;
     const ok = bible.jumpByReference(clean);
     if (!ok) {
@@ -138,6 +169,11 @@ export function BibleLibraryView({
     }
     setRefFeedback(null);
     readerScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleJumpReference = (e: FormEvent) => {
+    e.preventDefault();
+    handleJumpReferenceText(refInput);
   };
 
   const handleRunSearch = async (e: FormEvent) => {
@@ -167,8 +203,7 @@ export function BibleLibraryView({
   return (
     <div className="space-y-3">
       {/* Top Toolbar Card */}
-      <section className="glow-outline-card rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#121216]/90 backdrop-blur-xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
-        <div className="glow-outline-border" aria-hidden="true" />
+      <section className="rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#121216]/90 backdrop-blur-xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
           <h1 className="text-sm font-semibold text-[#111114] dark:text-white">
             Offline Bible Library & Scripture Studio
@@ -195,10 +230,11 @@ export function BibleLibraryView({
           <button
             type="button"
             onClick={onOpenTranslationsModal}
-            className="px-3 py-1.5 rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-[#F7F7FA] dark:bg-[#18181C] text-xs font-medium text-[#111114] dark:text-[#F4F4F6] hover:bg-[#EFEFF4] dark:hover:bg-[#1F1F24] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            title={`Manage Translations (${bible.translations.length})`}
+            aria-label={`Manage Translations (${bible.translations.length})`}
+            className="p-2 rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-[#F7F7FA] dark:bg-[#18181C] text-[#111114] dark:text-[#F4F4F6] hover:bg-[#EFEFF4] dark:hover:bg-[#1F1F24] inline-flex items-center justify-center shrink-0"
           >
             <Settings2 className="w-3.5 h-3.5" />
-            Manage Translations ({bible.translations.length})
           </button>
         </div>
       </section>
@@ -221,8 +257,7 @@ export function BibleLibraryView({
           className="h-full items-stretch"
           first={
             /* LEFT PANE: Navigator (OT / NT Books, Chapter Grid, Saved Bookmarks & Highlights) */
-            <section className="@container glow-outline-card h-full rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#121216]/90 backdrop-blur-xl p-3.5 @[260px]:p-4 flex flex-col gap-3 overflow-hidden">
-              <div className="glow-outline-border" aria-hidden="true" />
+            <section className="@container h-full rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#121216]/90 backdrop-blur-xl p-3.5 @[260px]:p-4 flex flex-col gap-3 overflow-hidden">
 
               <div className="flex items-center gap-1 p-1 rounded-lg bg-[#F7F7FA] dark:bg-[#0F0F12] border border-[#E6E6EB] dark:border-[#1F1F24] shrink-0">
                 <button
@@ -254,13 +289,24 @@ export function BibleLibraryView({
                   {/* Direct Reference Input */}
                   <form onSubmit={handleJumpReference} className="space-y-1 shrink-0">
                     <div className="flex items-center gap-1.5">
-                      <input
-                        type="text"
+                      <ScriptureAutocompleteInput
                         value={refInput}
-                        onChange={(e) => setRefInput(e.target.value)}
+                        onChange={(next) => {
+                          setRefInput(next);
+                          if (refFeedback) setRefFeedback(null);
+                        }}
+                        onCommitScripture={handleCommitScripture}
+                        onSubmitPhrase={handleJumpReferenceText}
+                        translationCode={translationCode}
+                        versesPerSlide={bible.prefs.versesPerSlide}
+                        includeTranslation={bible.prefs.includeTranslationInSlide}
+                        showVerseNumbers={bible.prefs.showVerseNumbers}
                         placeholder="Jump ref (e.g. John 3:16)"
-                        aria-label="Direct scripture reference jump"
-                        className="min-w-0 flex-1 px-2.5 py-1.5 rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-[#F7F7FA] dark:bg-[#0F0F12] text-xs text-[#111114] dark:text-[#F4F4F6] placeholder-[#6B6B76] dark:placeholder-[#787882] focus:outline-none focus:ring-2 focus:ring-[#141417] dark:focus:ring-[#B5E635]"
+                        ariaLabel="Direct scripture reference jump"
+                        paddingClassName="px-2.5 py-1.5"
+                        textClassName="text-xs"
+                        wrapperClassName="relative flex-1 min-w-0"
+                        inputClassName="w-full rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-[#F7F7FA] dark:bg-[#0F0F12] text-[#111114] dark:text-[#F4F4F6] placeholder-[#6B6B76] dark:placeholder-[#787882] focus:outline-none focus:ring-2 focus:ring-[#141417] dark:focus:ring-[#B5E635]"
                       />
                       <button
                         type="submit"
@@ -460,8 +506,7 @@ export function BibleLibraryView({
               className="h-full items-stretch"
               first={
                 /* CENTER PANE: Desktop Reading Interface + Multi-Verse Actions */
-                <section className="@container glow-outline-card min-h-[380px] md:min-h-0 h-full rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#101014]/90 backdrop-blur-xl flex flex-col overflow-hidden">
-                  <div className="glow-outline-border" aria-hidden="true" />
+                <section className="@container min-h-[380px] md:min-h-0 h-full rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#101014]/90 backdrop-blur-xl flex flex-col overflow-hidden">
 
                   {/* Chapter Heading & Typography Controls */}
                   <div className="shrink-0 px-5 py-3.5 border-b border-[#E6E6EB] dark:border-[#1F1F24] flex flex-wrap items-center justify-between gap-3">
@@ -536,27 +581,25 @@ export function BibleLibraryView({
                       <button
                         type="button"
                         onClick={bible.selectAllChapterVerses}
-                        className="px-2.5 py-1.5 rounded-lg border border-[#E6E6EB] dark:border-[#242429] text-[11px] font-medium text-[#111114] dark:text-[#F4F4F6] hover:bg-[#F7F7FA] dark:hover:bg-[#1C1C21] whitespace-nowrap"
+                        title="Select all verses in chapter"
+                        aria-label="Select all verses in chapter"
+                        className="p-1.5 rounded-lg border border-[#E6E6EB] dark:border-[#242429] text-[#111114] dark:text-[#F4F4F6] hover:bg-[#F7F7FA] dark:hover:bg-[#1C1C21] inline-flex items-center justify-center shrink-0"
                       >
-                        Select All
+                        <ListChecks className="w-3.5 h-3.5" />
                       </button>
 
                       <button
                         type="button"
                         onClick={handleCopySelected}
                         disabled={bible.selectedVerses.length === 0}
-                        className="px-2.5 py-1.5 rounded-lg border border-[#E6E6EB] dark:border-[#242429] text-[11px] font-medium text-[#111114] dark:text-[#F4F4F6] hover:bg-[#F7F7FA] dark:hover:bg-[#1C1C21] inline-flex items-center gap-1 disabled:opacity-40 whitespace-nowrap"
+                        title={copiedNotice ? 'Copied selected verses' : 'Copy selected verses'}
+                        aria-label={copiedNotice ? 'Copied selected verses' : 'Copy selected verses'}
+                        className="p-1.5 rounded-lg border border-[#E6E6EB] dark:border-[#242429] text-[#111114] dark:text-[#F4F4F6] hover:bg-[#F7F7FA] dark:hover:bg-[#1C1C21] inline-flex items-center justify-center disabled:opacity-40 shrink-0"
                       >
                         {copiedNotice ? (
-                          <>
-                            <Check className="w-3 h-3 text-[#4D7C0F] dark:text-[#B5E635]" />
-                            Copied
-                          </>
+                          <Check className="w-3.5 h-3.5 text-[#4D7C0F] dark:text-[#B5E635]" />
                         ) : (
-                          <>
-                            <Copy className="w-3 h-3" />
-                            Copy
-                          </>
+                          <Copy className="w-3.5 h-3.5" />
                         )}
                       </button>
                     </div>
@@ -585,6 +628,9 @@ export function BibleLibraryView({
                       return (
                         <div
                           key={v.verseNumber}
+                          ref={(el) => {
+                            verseRowRefs.current.set(v.verseNumber, el);
+                          }}
                           className={`group rounded-lg px-3 py-2 transition-colors flex items-start justify-between gap-3 ${hlClass} ${
                             isSelected
                               ? 'ring-1 ring-[#4D7C0F] dark:ring-[#B5E635] bg-[#F7F7FA] dark:bg-[#181A14]'
@@ -593,12 +639,53 @@ export function BibleLibraryView({
                         >
                           <button
                             type="button"
-                            onClick={(e) =>
+                            onClick={(e) => {
+                              const tapKey = `${v.bookNumber}-${v.chapterNumber}-${v.verseNumber}`;
+                              const now = Date.now();
+                              const isTouchDoubleTap =
+                                !e.shiftKey &&
+                                !e.metaKey &&
+                                !e.ctrlKey &&
+                                lastTapRef.current.key === tapKey &&
+                                now - lastTapRef.current.at < 320;
+                              lastTapRef.current = { key: tapKey, at: now };
+
                               bible.toggleVerseSelection(v.verseNumber, {
                                 shiftKey: e.shiftKey,
                                 additive: e.metaKey || e.ctrlKey,
-                              })
-                            }
+                              });
+                              const built = buildScriptureSlides({
+                                book: bible.activeBook,
+                                chapterNumber: bible.prefs.lastChapterNumber,
+                                verses: [v],
+                                translationCode,
+                                versesPerSlide: 1,
+                                includeTranslation: bible.prefs.includeTranslationInSlide,
+                                showVerseNumbers: bible.prefs.showVerseNumbers,
+                              });
+                              if (!built.slides[0]) return;
+                              if (isTouchDoubleTap) {
+                                onProjectScripture(built.slides[0], built.title, built.slides, 0);
+                              } else {
+                                onPreviewScripture?.(built.slides[0], built.title, built.slides, 0);
+                              }
+                            }}
+                            onDoubleClick={() => {
+                              bible.toggleVerseSelection(v.verseNumber, {});
+                              const built = buildScriptureSlides({
+                                book: bible.activeBook,
+                                chapterNumber: bible.prefs.lastChapterNumber,
+                                verses: [v],
+                                translationCode,
+                                versesPerSlide: 1,
+                                includeTranslation: bible.prefs.includeTranslationInSlide,
+                                showVerseNumbers: bible.prefs.showVerseNumbers,
+                              });
+                              if (built.slides[0]) {
+                                onProjectScripture(built.slides[0], built.title, built.slides, 0);
+                              }
+                            }}
+                            title="Single tap: Monitor · Double tap: Main Output · Ctrl+←: Prev (Live) · Ctrl+→: Next (Live)"
                             style={{ fontSize: `${bible.prefs.fontSizePx}px` }}
                             className="flex-1 text-left leading-relaxed text-[#111114] dark:text-[#F4F4F6]"
                           >
@@ -675,8 +762,8 @@ export function BibleLibraryView({
                       <span className="font-semibold text-[#111114] dark:text-white truncate max-w-full">
                         {bible.selectedPassageSlides?.title ?? 'Select verse(s) to project'}
                       </span>
-                      <span className="hidden @[340px]:inline text-[#6B6B76] dark:text-[#8B8B94]">
-                        · Shift+Click for range
+                      <span className="hidden @[380px]:inline text-[#6B6B76] dark:text-[#8B8B94]">
+                        · Tap: Monitor · Double-tap: Live · Ctrl+←: Prev · Ctrl+→: Next
                       </span>
                       <select
                         aria-label="Verses per slide"
@@ -721,10 +808,10 @@ export function BibleLibraryView({
                               );
                             }}
                             title="Append selected scripture slides to existing sequence"
-                            className="px-2.5 py-1.5 rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-white dark:bg-[#16161A] text-xs font-medium text-[#111114] dark:text-[#F4F4F6] hover:bg-[#EFEFF4] dark:hover:bg-[#1C1C21] inline-flex items-center gap-1 disabled:opacity-40 whitespace-nowrap max-w-full min-w-0"
+                            aria-label="Append selected scripture slides to existing sequence"
+                            className="p-1.5 rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-white dark:bg-[#16161A] text-[#111114] dark:text-[#F4F4F6] hover:bg-[#EFEFF4] dark:hover:bg-[#1C1C21] inline-flex items-center justify-center disabled:opacity-40 shrink-0"
                           >
                             <ListPlus className="w-3.5 h-3.5 shrink-0" />
-                            Append
                           </button>
                         </div>
                       )}
@@ -739,10 +826,11 @@ export function BibleLibraryView({
                             bible.selectedPassageSlides.slides,
                           );
                         }}
-                        className="px-3 py-1.5 rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-white dark:bg-[#16161A] text-xs font-medium text-[#111114] dark:text-[#F4F4F6] hover:bg-[#EFEFF4] dark:hover:bg-[#1C1C21] inline-flex items-center gap-1 disabled:opacity-40 whitespace-nowrap max-w-full min-w-0"
+                        title="Add selection as new service queue segment"
+                        aria-label="Add selection as new service queue segment"
+                        className="p-1.5 rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-white dark:bg-[#16161A] text-[#111114] dark:text-[#F4F4F6] hover:bg-[#EFEFF4] dark:hover:bg-[#1C1C21] inline-flex items-center justify-center disabled:opacity-40 shrink-0"
                       >
                         <Plus className="w-3.5 h-3.5 shrink-0" />
-                        + Queue
                       </button>
 
                       <button
@@ -757,12 +845,12 @@ export function BibleLibraryView({
                             previewSlideIdx,
                           );
                         }}
+                        title="Send to Main Output"
                         aria-label="Send to Main Output"
-                        className="px-2.5 @[240px]:px-3.5 py-1.5 rounded-lg bg-[#141417] dark:bg-[#B5E635] text-white dark:text-[#0B0B0D] text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-90 disabled:opacity-40 whitespace-nowrap max-w-full min-w-0"
+                        className="px-3 py-1.5 rounded-lg bg-[#141417] dark:bg-[#B5E635] text-white dark:text-[#0B0B0D] text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-90 disabled:opacity-40 whitespace-nowrap shrink-0"
                       >
-                        <Play className="w-3.5 h-3.5 shrink-0" />
-                        <span className="truncate hidden @[260px]:inline">Send to Main Output</span>
-                        <span className="truncate @[260px]:hidden">Send</span>
+                        <Play className="w-3.5 h-3.5 shrink-0 fill-current" />
+                        <span>Send</span>
                       </button>
                     </div>
                   </div>
@@ -779,8 +867,7 @@ export function BibleLibraryView({
                   collapseBelow="never"
                   className="h-full min-h-[360px] md:min-h-0"
                   first={
-                    <section className="@container glow-outline-card h-full rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#121216]/90 backdrop-blur-xl p-3.5 @[280px]:p-4 flex flex-col gap-3 overflow-hidden">
-                      <div className="glow-outline-border" aria-hidden="true" />
+                    <section className="@container h-full rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#121216]/90 backdrop-blur-xl p-3.5 @[280px]:p-4 flex flex-col gap-3 overflow-hidden">
                       <div className="shrink-0">
                         <h3 className="text-xs font-semibold text-[#111114] dark:text-white">
                           Offline Full-Text Search
@@ -791,54 +878,48 @@ export function BibleLibraryView({
                       </div>
 
                       <form onSubmit={handleRunSearch} className="space-y-2 shrink-0">
-                        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                          <div className="relative flex-1 min-w-[120px]">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <div className="relative flex-1 min-w-[100px]">
                             <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[#6B6B76] dark:text-[#8B8B94]" />
                             <input
                               type="text"
                               value={searchDraft}
                               onChange={(e) => setSearchDraft(e.target.value)}
-                              placeholder="Search words, &quot;exact phrase&quot;, or John 3:16..."
+                              placeholder="Search words, &quot;phrase&quot;, or ref..."
                               aria-label="Offline Bible search input"
                               className="w-full pl-8 pr-2.5 py-2 rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-[#F7F7FA] dark:bg-[#0F0F12] text-xs text-[#111114] dark:text-[#F4F4F6] placeholder-[#6B6B76] dark:placeholder-[#787882] focus:outline-none focus:ring-2 focus:ring-[#141417] dark:focus:ring-[#B5E635]"
                             />
                           </div>
+                          <select
+                            aria-label="Search scope"
+                            value={bible.searchScope}
+                            onChange={(e) => {
+                              const nextScope = e.target.value as 'ALL' | 'OT' | 'NT' | 'BOOK';
+                              bible.setSearchScope(nextScope);
+                              if (searchDraft.trim()) {
+                                void bible.runSearch(searchDraft, nextScope);
+                              }
+                            }}
+                            className="px-2 py-2 rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-[#F7F7FA] dark:bg-[#0F0F12] text-xs text-[#111114] dark:text-[#F4F4F6] max-w-[116px] shrink-0 focus:outline-none"
+                          >
+                            <option value="ALL">Entire Bible</option>
+                            <option value="OT">Old Test.</option>
+                            <option value="NT">New Test.</option>
+                            <option value="BOOK">{bible.activeBook.name}</option>
+                          </select>
                           <button
                             type="submit"
                             disabled={bible.searching}
-                            className="px-3 py-2 rounded-lg bg-[#141417] dark:bg-white text-white dark:text-[#0B0B0D] text-xs font-semibold shrink-0"
+                            title="Run offline Bible search"
+                            aria-label="Run offline Bible search"
+                            className="p-2 rounded-lg bg-[#141417] dark:bg-white text-white dark:text-[#0B0B0D] inline-flex items-center justify-center shrink-0 disabled:opacity-50"
                           >
-                            {bible.searching ? '...' : 'Search'}
+                            {bible.searching ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Search className="w-3.5 h-3.5" />
+                            )}
                           </button>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-1">
-                          {(
-                            [
-                              { id: 'ALL', label: 'Entire Bible' },
-                              { id: 'OT', label: 'OT' },
-                              { id: 'NT', label: 'NT' },
-                              { id: 'BOOK', label: bible.activeBook.name },
-                            ] as const
-                          ).map((sc) => (
-                            <button
-                              key={sc.id}
-                              type="button"
-                              onClick={() => {
-                                bible.setSearchScope(sc.id);
-                                if (searchDraft.trim()) {
-                                  void bible.runSearch(searchDraft, sc.id);
-                                }
-                              }}
-                              className={`px-2 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap ${
-                                bible.searchScope === sc.id
-                                  ? 'bg-[#EFEFF4] dark:bg-[#1E1E24] text-[#111114] dark:text-[#B5E635]'
-                                  : 'text-[#6B6B76] dark:text-[#8B8B94] hover:text-[#111114] dark:hover:text-white'
-                              }`}
-                            >
-                              {sc.label}
-                            </button>
-                          ))}
                         </div>
                       </form>
 
@@ -899,12 +980,14 @@ export function BibleLibraryView({
                                       translationCode: hit.translationCode,
                                     });
                                     if (built.slides[0]) {
-                                      onProjectScripture(built.slides[0], built.title);
+                                      onProjectScripture(built.slides[0], built.title, built.slides, 0);
                                     }
                                   }}
-                                  className="px-2 py-0.5 rounded bg-[#141417] dark:bg-[#B5E635] text-white dark:text-[#0B0B0D] text-[10px] font-semibold shrink-0"
+                                  title={`Project ${hit.refKey}`}
+                                  aria-label={`Project ${hit.refKey}`}
+                                  className="p-1 rounded bg-[#141417] dark:bg-[#B5E635] text-white dark:text-[#0B0B0D] inline-flex items-center justify-center shrink-0 hover:opacity-90"
                                 >
-                                  Go Live
+                                  <Play className="w-3 h-3 fill-current" />
                                 </button>
                               </div>
                               <button
@@ -926,8 +1009,7 @@ export function BibleLibraryView({
                   }
                   second={
                     /* Sanctuary Slide Preview Card */
-                    <section className="glow-outline-card h-full rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#121216]/90 backdrop-blur-xl p-4 flex flex-col gap-3 overflow-hidden">
-                      <div className="glow-outline-border" aria-hidden="true" />
+                    <section className="h-full rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#121216]/90 backdrop-blur-xl p-4 flex flex-col gap-3 overflow-hidden">
                       <div className="flex items-center justify-between gap-2 shrink-0">
                         <div className="flex items-center gap-1.5">
                           <Layers className="w-3.5 h-3.5 text-[#4D7C0F] dark:text-[#B5E635]" />

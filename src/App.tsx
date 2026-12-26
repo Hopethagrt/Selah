@@ -14,10 +14,12 @@ import {
   Download,
   Eraser,
   ExternalLink,
+  Eye,
   FileAudio,
   Film,
   Folder,
   FolderOpen,
+  ImagePlus,
   Languages,
   Layers,
   ListMusic,
@@ -27,11 +29,13 @@ import {
   LogOut,
   MessageSquare,
   Mic,
+  Minus,
   Monitor,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
   Pause,
+  Pencil,
   Play,
   Plus,
   Radio,
@@ -51,6 +55,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { BibleQuickDock } from './components/BibleQuickDock';
+import { ScriptureAutocompleteInput } from './components/ScriptureAutocompleteInput';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LiveMicWaveform, ReactiveMicBadge } from './components/LiveMicWaveform';
 import { MediaLibraryDock } from './components/MediaLibraryDock';
@@ -120,11 +125,18 @@ import { useLiveAudioBridge } from './hooks/useLiveAudioBridge';
 import { useOfflineBible } from './hooks/useOfflineBible';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { useUndoClipboard } from './hooks/useUndoClipboard';
+import { CompactActionMenu } from './components/CompactActionMenu';
+import { DisplayQuickDrawer } from './components/DisplayQuickDrawer';
 import type {
   ActiveProjectionPayload,
+  AudioOutputDeviceInfo,
   CueSuggestion,
+  DisplayErrorCode,
+  DisplaySettingsState,
+  DisplayTopology,
   LibraryCategory,
   MediaPlaybackSync,
+  MediaSlideRef,
   OutputLayersState,
   PacingRecommendation,
   RemoteSyncedState,
@@ -134,6 +146,7 @@ import type {
   SlideItem,
   StoredMediaMeta,
   ThemeMode,
+  WirelessCastStatus,
   WorkspaceView,
 } from './types';
 import { formatDurationClock } from './utils/audioPcm';
@@ -148,12 +161,17 @@ import {
   subscribeMediaUpdates,
 } from './utils/mediaStore';
 import { buildFastCueIndex } from './utils/fastCueIndex';
-import { publishProjectionState } from './utils/projectionChannel';
+import {
+  publishAudienceCommand,
+  publishProjectionState,
+  subscribeAudienceCommands,
+} from './utils/projectionChannel';
 import {
   FREESHOW_SHORTCUTS,
   applyInlineFormatting,
   eventToCombo,
   getEffectiveCombo,
+  isSongJumpPatternCombo,
   isValidSongJumpPrefix,
   loadShortcutOverrides,
   loadShortcutPrefs,
@@ -166,14 +184,28 @@ import {
 } from './utils/shortcuts';
 import { initRustWasmEngine, normalizeSpokenCueFast } from './utils/rustWasmBridge';
 import {
+  DISPLAY_ERROR_MESSAGES,
+  listAudioOutputDevices,
+  loadDisplaySettings,
+  saveDisplaySettings,
+  startBrowserWirelessCast,
+  stopBrowserWirelessCast,
+  subscribeAudioDeviceChanges,
+} from './utils/displayManager';
+import {
+  closeProjectionDisplay,
   getDesktopRuntimeInfo,
+  getDisplayTopology,
   isTauriDesktop,
   listLocalFoldersSnapshot,
   openProjectionDisplays,
+  openWindowsDisplaySettings,
   pickAndMountLocalFolder,
   registerDesktopGlobalHotkeys,
   requestDisplayPermissionAndList,
+  setProjectionWindowFullscreen,
   subscribeDesktopShortcuts,
+  subscribeDisplaysChanged,
   subscribeLocalFolders,
   type DesktopMonitorInfo,
 } from './utils/desktopBridge';
@@ -266,23 +298,11 @@ function SelahCueStudio() {
 
   const [isScrolled, setIsScrolled] = useState(false);
   const [layoutResetNotice, setLayoutResetNotice] = useState(false);
-  const lastMousePosRef = useRef({ clientX: -999, clientY: -999 });
 
   const handleResetLayout = useCallback(() => {
     resetAllPanelLayouts();
     setLayoutResetNotice(true);
     window.setTimeout(() => setLayoutResetNotice(false), 1800);
-  }, []);
-
-  const updateCardSpotlights = useCallback((container: HTMLElement, clientX: number, clientY: number) => {
-    const cards = container.querySelectorAll<HTMLElement>('.glow-outline-card');
-    cards.forEach((card) => {
-      const rect = card.getBoundingClientRect();
-      const x = clientX - rect.left;
-      const y = clientY - rect.top;
-      card.style.setProperty('--spotlight-x', `${x}px`);
-      card.style.setProperty('--spotlight-y', `${y}px`);
-    });
   }, []);
 
   useLayoutEffect(() => {
@@ -348,6 +368,109 @@ function SelahCueStudio() {
   });
   const outputLayersRef = useRef(outputLayers);
   outputLayersRef.current = outputLayers;
+
+  const [backgroundMedia, setBackgroundMedia] = useState<MediaSlideRef | null>(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const raw = window.localStorage.getItem('selahcue_bg_media_v1');
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as MediaSlideRef;
+      return parsed && parsed.id && parsed.kind === 'image' ? parsed : null;
+    } catch {
+      return null;
+    }
+  });
+  const [backgroundOverlayOpacity, setBackgroundOverlayOpacity] = useState<number>(() => {
+    if (typeof window === 'undefined') return 0.45;
+    const raw = window.localStorage.getItem('selahcue_bg_opacity_v1');
+    const n = raw !== null ? Number(raw) : NaN;
+    return Number.isFinite(n) ? Math.min(0.85, Math.max(0, n)) : 0.45;
+  });
+  const [monitorPreview, setMonitorPreview] = useState<{
+    title: string;
+    slide: SlideItem;
+    source: 'scripture' | 'manual';
+  } | null>(null);
+
+  useEffect(() => {
+    try {
+      if (backgroundMedia) {
+        window.localStorage.setItem('selahcue_bg_media_v1', JSON.stringify(backgroundMedia));
+      } else {
+        window.localStorage.removeItem('selahcue_bg_media_v1');
+      }
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [backgroundMedia]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('selahcue_bg_opacity_v1', String(backgroundOverlayOpacity));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [backgroundOverlayOpacity]);
+
+  const handleSetBackgroundMedia = useCallback((mediaRef: MediaSlideRef | null) => {
+    setBackgroundMedia(mediaRef);
+    if (mediaRef) {
+      setOutputLayers((l) => (l.clearBackground ? { ...l, clearBackground: false } : l));
+      setToast(`Background set: ${mediaRef.name}`);
+    } else {
+      setToast('Background image cleared');
+    }
+  }, []);
+
+  const handleUploadBackgroundImage = useCallback(async (file: File) => {
+    const { saved, rejected } = await saveMediaFiles([file]);
+    const imageMeta = saved.find((m) => m.kind === 'image');
+    if (imageMeta) {
+      const ref: MediaSlideRef = {
+        id: imageMeta.id,
+        kind: 'image',
+        mimeType: imageMeta.mimeType,
+        name: imageMeta.name,
+      };
+      setBackgroundMedia(ref);
+      setOutputLayers((l) => (l.clearBackground ? { ...l, clearBackground: false } : l));
+      setToast(`Background set: ${imageMeta.name}`);
+      return;
+    }
+    if (rejected.length > 0) {
+      setToast(rejected[0].reason || 'Could not load image file');
+    } else {
+      setToast('Please choose an image file');
+    }
+  }, []);
+
+  const handlePreviewScripture = useCallback(
+    (slide: SlideItem, title: string, _slides?: SlideItem[], _slideIndex?: number) => {
+      setMonitorPreview({ title, slide, source: 'scripture' });
+    },
+    [],
+  );
+
+  const projectLiveRef = useRef<
+    | ((
+        slide: SlideItem,
+        title: string,
+        segmentId?: string,
+        slideIndex?: number,
+        type?: SegmentType,
+        customSlides?: SlideItem[],
+      ) => void)
+    | null
+  >(null);
+  const lastProcessedStepNonceRef = useRef(0);
+
+  // When stepping scriptures via Ctrl + < (next) / Ctrl + > (previous), project directly to Main Output
+  useEffect(() => {
+    const evt = bible.lastSteppedEvent;
+    if (!evt || evt.nonce === lastProcessedStepNonceRef.current) return;
+    lastProcessedStepNonceRef.current = evt.nonce;
+    projectLiveRef.current?.(evt.slide, evt.title, undefined, 0, 'scripture', evt.slides);
+  }, [bible.lastSteppedEvent]);
 
   // Timer & service pacing state
   const [isRunning, setIsRunning] = useState(false);
@@ -434,17 +557,141 @@ function SelahCueStudio() {
     };
   }, []);
 
-  // Rust WASM engine + Native Tauri Desktop runtime / monitors / local watch folders
+  // Rust WASM engine + Native Tauri Desktop runtime / monitors / external display management / local watch folders
   const [isDesktopRuntime, setIsDesktopRuntime] = useState(() => isTauriDesktop());
   const [desktopMonitors, setDesktopMonitors] = useState<DesktopMonitorInfo[]>([]);
+  const [displayTopology, setDisplayTopology] = useState<DisplayTopology>('single');
+  const [displaySettings, setDisplaySettings] = useState<DisplaySettingsState>(() =>
+    loadDisplaySettings(),
+  );
+  const [displayDrawerOpen, setDisplayDrawerOpen] = useState(false);
+  const [isProjectingAudience, setIsProjectingAudience] = useState(false);
+  const [isProjectingStage, setIsProjectingStage] = useState(false);
+  const [isAudienceFullscreen, setIsAudienceFullscreen] = useState(false);
+  const [isScanningDisplays, setIsScanningDisplays] = useState(false);
+  const [audioDevices, setAudioDevices] = useState<AudioOutputDeviceInfo[]>([
+    {
+      deviceId: 'default',
+      label: 'System Default Audio Output',
+      isDefault: true,
+      isDisplayAudio: false,
+    },
+  ]);
+  const [wirelessStatus, setWirelessStatus] = useState<WirelessCastStatus>('idle');
+  const [wirelessDeviceLabel, setWirelessDeviceLabel] = useState<string | null>(null);
+  const [displayError, setDisplayError] = useState<{
+    code: DisplayErrorCode;
+    message: string;
+  } | null>(null);
   const [localFoldersCount, setLocalFoldersCount] = useState(0);
   const [localAssetsCount, setLocalAssetsCount] = useState(0);
+  const prevMonitorsRef = useRef<DesktopMonitorInfo[]>([]);
+  const projectingAudienceRef = useRef(false);
+  const displaySettingsRef = useRef(displaySettings);
+  projectingAudienceRef.current = isProjectingAudience;
+  displaySettingsRef.current = displaySettings;
+
+  const updateDisplaySettings = useCallback((patch: Partial<DisplaySettingsState>) => {
+    setDisplaySettings((prev) => {
+      const next = { ...prev, ...patch };
+      saveDisplaySettings(next);
+      return next;
+    });
+  }, []);
+
+  const refreshAudioDevices = useCallback(async () => {
+    const list = await listAudioOutputDevices();
+    setAudioDevices(list);
+    const currentId = displaySettingsRef.current.audioOutputDeviceId;
+    if (
+      currentId &&
+      currentId !== 'default' &&
+      !list.some((d) => d.deviceId === currentId)
+    ) {
+      updateDisplaySettings({ audioOutputDeviceId: 'default' });
+      const msg = DISPLAY_ERROR_MESSAGES['audio-unavailable'];
+      setDisplayError({ code: 'audio-unavailable', message: msg });
+      setToast('Audio output disconnected. Switched back to Windows default.');
+    }
+  }, [setToast, updateDisplaySettings]);
+
+  const handleDisplayTopologyUpdate = useCallback(
+    async (nextPayload: { topology: DisplayTopology; monitors: DesktopMonitorInfo[] }) => {
+      const prev = prevMonitorsRef.current;
+      const next = nextPayload.monitors;
+      prevMonitorsRef.current = next;
+      setDesktopMonitors(next);
+      setDisplayTopology(nextPayload.topology);
+
+      if (prev.length === 0) return;
+
+      const prevIds = new Set(prev.map((m) => m.id));
+      const nextIds = new Set(next.map((m) => m.id));
+      const added = next.filter((m) => !prevIds.has(m.id));
+      const removed = prev.filter((m) => !nextIds.has(m.id));
+
+      if (added.length > 0) {
+        const names = added.map((m) => m.friendlyName).join(', ');
+        setToast(`New external display detected: ${names}`);
+        setDisplayError((cur) =>
+          cur?.code === 'no-external-display' ||
+          cur?.code === 'display-disconnected' ||
+          cur?.code === 'display-unavailable'
+            ? null
+            : cur,
+        );
+      }
+
+      if (removed.length > 0) {
+        const targetId = displaySettingsRef.current.selectedAudienceDisplayId;
+        const targetDisconnected = removed.some(
+          (m) => m.id === targetId || m.name === targetId,
+        );
+
+        if (
+          targetDisconnected &&
+          projectingAudienceRef.current &&
+          displaySettingsRef.current.autoRecoverOnDisconnect
+        ) {
+          const msg = DISPLAY_ERROR_MESSAGES['display-disconnected'];
+          setDisplayError({ code: 'display-disconnected', message: msg });
+          setToast(msg);
+          const fallback = next.find((m) => m.isPrimary) ?? next[0];
+          if (fallback) {
+            updateDisplaySettings({ selectedAudienceDisplayId: fallback.id });
+            setIsAudienceFullscreen(false);
+            await openProjectionDisplays('audience', {
+              displayId: fallback.id,
+              fullscreen: false,
+            }).catch(() => {});
+          }
+        } else if (targetDisconnected) {
+          const msg = DISPLAY_ERROR_MESSAGES['display-unavailable'];
+          setDisplayError({ code: 'display-unavailable', message: msg });
+          setToast(msg);
+        } else {
+          setToast(`Display disconnected: ${removed.map((m) => m.friendlyName).join(', ')}`);
+        }
+      }
+    },
+    [setToast, updateDisplaySettings],
+  );
 
   useEffect(() => {
     void initRustWasmEngine();
     void getDesktopRuntimeInfo().then((info) => {
       setIsDesktopRuntime(info.desktop);
+      prevMonitorsRef.current = info.monitors;
       setDesktopMonitors(info.monitors);
+      setDisplayTopology(info.topology);
+    });
+    void refreshAudioDevices();
+
+    const unsubDisplays = subscribeDisplaysChanged((payload) => {
+      void handleDisplayTopologyUpdate(payload);
+    });
+    const unsubAudio = subscribeAudioDeviceChanges(() => {
+      void refreshAudioDevices();
     });
     const refreshFolders = () => {
       void listLocalFoldersSnapshot().then((snap) => {
@@ -453,23 +700,161 @@ function SelahCueStudio() {
       });
     };
     refreshFolders();
-    return subscribeLocalFolders(refreshFolders);
-  }, []);
+    const unsubFolders = subscribeLocalFolders(refreshFolders);
+    return () => {
+      unsubDisplays();
+      unsubAudio();
+      unsubFolders();
+    };
+  }, [handleDisplayTopologyUpdate, refreshAudioDevices]);
 
   const handleRefreshDisplays = useCallback(async () => {
-    const monitors = await requestDisplayPermissionAndList().catch(() => []);
-    setDesktopMonitors(monitors);
-    setToast(`Detected ${monitors.length} display${monitors.length === 1 ? '' : 's'}.`);
+    setIsScanningDisplays(true);
+    try {
+      const list = await requestDisplayPermissionAndList().catch(() => []);
+      const topo = await getDisplayTopology().catch(() => ({
+        topology: (list.length <= 1 ? 'single' : 'extended') as DisplayTopology,
+        monitors: list,
+      }));
+      const merged = list.length > 0 ? list : topo.monitors;
+      prevMonitorsRef.current = merged;
+      setDesktopMonitors(merged);
+      setDisplayTopology(topo.topology);
+      const externals = merged.filter((m) => !m.isPrimary);
+      if (externals.length === 0) {
+        setDisplayError({
+          code: 'no-external-display',
+          message: DISPLAY_ERROR_MESSAGES['no-external-display'],
+        });
+      } else {
+        setDisplayError(null);
+      }
+      setToast(`Detected ${merged.length} display${merged.length === 1 ? '' : 's'}.`);
+    } finally {
+      setIsScanningDisplays(false);
+    }
   }, [setToast]);
 
   const handleAutoPlaceDisplays = useCallback(
     async (target: 'audience' | 'stage' | 'both') => {
-      const res = await openProjectionDisplays(target);
-      if (res.monitors.length > 0) setDesktopMonitors(res.monitors);
-      setToast(res.note);
+      try {
+        const chosenId =
+          target === 'stage'
+            ? displaySettingsRef.current.selectedStageDisplayId
+            : displaySettingsRef.current.selectedAudienceDisplayId;
+        const wantFullscreen =
+          displaySettingsRef.current.preferFullscreen && target !== 'stage';
+        const res = await openProjectionDisplays(target, {
+          displayId: chosenId,
+          fullscreen: wantFullscreen,
+        });
+        if (res.monitors.length > 0) {
+          prevMonitorsRef.current = res.monitors;
+          setDesktopMonitors(res.monitors);
+          setDisplayTopology(res.topology);
+        }
+        if (target === 'audience' || target === 'both') {
+          setIsProjectingAudience(true);
+          setIsAudienceFullscreen(wantFullscreen);
+        }
+        if (target === 'stage' || target === 'both') {
+          setIsProjectingStage(true);
+        }
+        setDisplayError(null);
+        setToast(res.note);
+      } catch {
+        const msg = DISPLAY_ERROR_MESSAGES['projection-failure'];
+        setDisplayError({ code: 'projection-failure', message: msg });
+        setToast(msg);
+      }
     },
     [setToast],
   );
+
+  const handleStopProjection = useCallback(
+    async (target: 'audience' | 'stage' | 'both') => {
+      await closeProjectionDisplay(target);
+      if (target === 'audience' || target === 'both') {
+        setIsProjectingAudience(false);
+        setIsAudienceFullscreen(false);
+      }
+      if (target === 'stage' || target === 'both') {
+        setIsProjectingStage(false);
+      }
+      setToast(
+        target === 'both'
+          ? 'Stopped Audience & Stage projection.'
+          : `Stopped ${target} projection.`,
+      );
+    },
+    [setToast],
+  );
+
+  const handleToggleAudienceFullscreen = useCallback(async () => {
+    const next = !isAudienceFullscreen;
+    if (isDesktopRuntime) {
+      const ok = await setProjectionWindowFullscreen('audience', next);
+      if (ok) {
+        setIsAudienceFullscreen(next);
+        setToast(next ? 'Audience entered full screen.' : 'Audience exited full screen.');
+        return;
+      }
+    }
+    publishAudienceCommand(next ? 'toggle-fullscreen' : 'exit-fullscreen');
+    setIsAudienceFullscreen(next);
+    setToast(
+      isDesktopRuntime
+        ? 'Open Audience projection first to toggle full screen.'
+        : 'Press F inside the Audience window to toggle full screen.',
+    );
+  }, [isAudienceFullscreen, isDesktopRuntime, setToast]);
+
+  const handleOpenWindowsDisplaySettings = useCallback(async () => {
+    const res = await openWindowsDisplaySettings('display');
+    if (!res.ok && res.error) {
+      setToast(res.error);
+    }
+  }, [setToast]);
+
+  const handleLaunchWindowsCast = useCallback(async () => {
+    const res = await openWindowsDisplaySettings('cast');
+    if (!res.ok) {
+      setWirelessStatus('error');
+      setToast(res.error || 'Press Win + K on Windows to connect a wireless display.');
+    } else {
+      setToast('Opened Windows wireless display settings. Pick a receiver to connect.');
+    }
+  }, [setToast]);
+
+  const handleStartBrowserCast = useCallback(async () => {
+    setWirelessStatus('connecting');
+    const url = `${window.location.origin}/audience`;
+    const res = await startBrowserWirelessCast(url, (state) => {
+      if (state === 'connecting') setWirelessStatus('connecting');
+      else if (state === 'connected') setWirelessStatus('connected');
+      else {
+        setWirelessStatus('idle');
+        setWirelessDeviceLabel(null);
+      }
+    });
+    if (res.ok) {
+      setWirelessDeviceLabel(res.deviceLabel ?? 'Wireless Receiver');
+      setDisplayError(null);
+      setToast(`Connected to ${res.deviceLabel ?? 'wireless display'}.`);
+    } else {
+      setWirelessStatus('error');
+      const msg = res.error || DISPLAY_ERROR_MESSAGES['wireless-failure'];
+      setDisplayError({ code: 'wireless-failure', message: msg });
+      setToast(msg);
+    }
+  }, [setToast]);
+
+  const handleStopWirelessCast = useCallback(() => {
+    stopBrowserWirelessCast();
+    setWirelessStatus('idle');
+    setWirelessDeviceLabel(null);
+    setToast('Stopped wireless projection.');
+  }, [setToast]);
 
   const handleLinkLocalFolder = useCallback(async () => {
     try {
@@ -628,6 +1013,11 @@ function SelahCueStudio() {
       sourceCaption: liveCaptions.source,
       mediaSync,
       outputLayers,
+      aspectFitMode: displaySettings.aspectFitMode,
+      audioOutputDeviceId: displaySettings.audioOutputDeviceId,
+      backgroundMedia,
+      backgroundOverlayOpacity,
+      monitorPreview,
       updatedAtMs: Date.now(),
     };
     publishProjectionState(payload);
@@ -646,6 +1036,11 @@ function SelahCueStudio() {
     liveCaptions,
     mediaSync,
     outputLayers,
+    displaySettings.aspectFitMode,
+    displaySettings.audioOutputDeviceId,
+    backgroundMedia,
+    backgroundOverlayOpacity,
+    monitorPreview,
   ]);
 
   const projectionMetaRef = useRef({
@@ -658,6 +1053,11 @@ function SelahCueStudio() {
     sourceCaption: liveCaptions.source,
     mediaSync,
     outputLayers,
+    aspectFitMode: displaySettings.aspectFitMode,
+    audioOutputDeviceId: displaySettings.audioOutputDeviceId,
+    backgroundMedia,
+    backgroundOverlayOpacity,
+    monitorPreview,
   });
   projectionMetaRef.current = {
     serviceTitle: activeService?.title ?? 'Sunday Morning Gathering',
@@ -669,6 +1069,11 @@ function SelahCueStudio() {
     sourceCaption: liveCaptions.source,
     mediaSync,
     outputLayers,
+    aspectFitMode: displaySettings.aspectFitMode,
+    audioOutputDeviceId: displaySettings.audioOutputDeviceId,
+    backgroundMedia,
+    backgroundOverlayOpacity,
+    monitorPreview,
   };
 
   const projectCatalogOrAdHoc = useCallback(
@@ -718,9 +1123,15 @@ function SelahCueStudio() {
             sourceCaption: meta.sourceCaption,
             mediaSync: meta.mediaSync,
             outputLayers: meta.outputLayers,
+            aspectFitMode: meta.aspectFitMode,
+            audioOutputDeviceId: meta.audioOutputDeviceId,
+            backgroundMedia: meta.backgroundMedia,
+            backgroundOverlayOpacity: meta.backgroundOverlayOpacity,
+            monitorPreview: null,
             updatedAtMs: Date.now(),
           });
 
+          setMonitorPreview(null);
           setAdHocSlide(null);
           if (foundIdx !== activeSegmentIdx) {
             setActiveSegmentIdx(foundIdx);
@@ -758,13 +1169,20 @@ function SelahCueStudio() {
         sourceCaption: meta.sourceCaption,
         mediaSync: meta.mediaSync,
         outputLayers: meta.outputLayers,
+        aspectFitMode: meta.aspectFitMode,
+        audioOutputDeviceId: meta.audioOutputDeviceId,
+        backgroundMedia: meta.backgroundMedia,
+        backgroundOverlayOpacity: meta.backgroundOverlayOpacity,
+        monitorPreview: null,
         updatedAtMs: Date.now(),
       });
 
+      setMonitorPreview(null);
       setAdHocSlide({ title, type, slides, slideIndex: idx });
     },
     [segments, activeSegmentIdx],
   );
+  projectLiveRef.current = projectCatalogOrAdHoc;
 
   const autoCueRef = useRef(autoCueArmed);
   autoCueRef.current = autoCueArmed;
@@ -1229,6 +1647,11 @@ function SelahCueStudio() {
       sourceCaption: meta.sourceCaption,
       mediaSync: meta.mediaSync,
       outputLayers: meta.outputLayers,
+      aspectFitMode: meta.aspectFitMode,
+      audioOutputDeviceId: meta.audioOutputDeviceId,
+      backgroundMedia: meta.backgroundMedia,
+      backgroundOverlayOpacity: meta.backgroundOverlayOpacity,
+      monitorPreview: meta.monitorPreview,
       updatedAtMs: Date.now(),
     });
     notifyShortcut('Output resynced');
@@ -1320,13 +1743,24 @@ function SelahCueStudio() {
       slideBuilderOpen ||
       copilotOpen ||
       trailerOpen ||
-      bibleModalOpen;
+      bibleModalOpen ||
+      Boolean(mediaPreviewTarget) ||
+      displayDrawerOpen;
 
-    const matchAction = (combo: string, inInput: boolean): ShortcutActionId | null => {
+    const matchAction = (
+      combo: string,
+      inTextInput: boolean,
+      inSelect: boolean,
+    ): ShortcutActionId | null => {
       for (const def of FREESHOW_SHORTCUTS) {
-        if (def.readOnlyPattern) continue;
-        if (inInput && !def.allowInInput) continue;
-        const primary = normalizeCombo(getEffectiveCombo(def, shortcutOverrides));
+        if (def.editorOnly && !inTextInput) continue;
+        if (inTextInput && !def.allowInInput) continue;
+        if (inSelect && !def.allowInInput && def.id !== 'scripture.next' && def.id !== 'scripture.prev') {
+          continue;
+        }
+        const rawPrimary = getEffectiveCombo(def, shortcutOverrides);
+        if (!rawPrimary || isSongJumpPatternCombo(rawPrimary)) continue;
+        const primary = normalizeCombo(rawPrimary);
         const alt = normalizeCombo(def.altCombo);
         const isCustom = Object.prototype.hasOwnProperty.call(shortcutOverrides, def.id);
         if (primary && combo === primary) return def.id;
@@ -1521,6 +1955,42 @@ function SelahCueStudio() {
           setActiveSlideIdx(0);
           setSegmentElapsedSec(0);
           return;
+        case 'scripture.next':
+          e.preventDefault();
+          bible.stepVerse(1);
+          return;
+        case 'scripture.prev':
+          e.preventDefault();
+          bible.stepVerse(-1);
+          return;
+        case 'song.verse':
+          e.preventDefault();
+          commitSongJump('V');
+          return;
+        case 'song.chorus':
+          e.preventDefault();
+          commitSongJump('C');
+          return;
+        case 'song.preChorus':
+          e.preventDefault();
+          commitSongJump('P');
+          return;
+        case 'song.bridge':
+          e.preventDefault();
+          commitSongJump('B');
+          return;
+        case 'song.intro':
+          e.preventDefault();
+          commitSongJump('I');
+          return;
+        case 'song.outro':
+          e.preventDefault();
+          commitSongJump('O');
+          return;
+        case 'song.tag':
+          e.preventDefault();
+          commitSongJump('T');
+          return;
         case 'nav.view1':
           setView('booth');
           return;
@@ -1608,10 +2078,15 @@ function SelahCueStudio() {
           e.preventDefault();
           undoClipboard.selectAll();
           return;
-        case 'edit.copy':
+        case 'edit.copy': {
+          const selectedText = window.getSelection?.()?.toString();
+          if (selectedText && view !== 'schedule' && undoClipboard.selectedIds.size === 0) {
+            return;
+          }
           e.preventDefault();
           undoClipboard.copySegments(activeSegment?.id);
           return;
+        }
         case 'edit.cut':
           e.preventDefault();
           void undoClipboard.cutSegments(activeSegment?.id);
@@ -1676,18 +2151,19 @@ function SelahCueStudio() {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName;
-      const inInput =
+      const inSelect = tag === 'SELECT';
+      const inTextInput =
         tag === 'INPUT' ||
         tag === 'TEXTAREA' ||
-        tag === 'SELECT' ||
         Boolean(target?.isContentEditable);
+      const inInput = inTextInput || inSelect;
 
-      // Avoid stealing keys while user is recording a new shortcut inside Settings
-      if (e.defaultPrevented) return;
+      // Avoid stealing keys while recording or manually editing a shortcut inside Settings
+      if (e.defaultPrevented || target?.dataset?.shortcutEditor === 'true') return;
 
       const combo = eventToCombo(e);
       if (combo) {
-        const matched = matchAction(combo, inInput);
+        const matched = matchAction(combo, inTextInput, inSelect);
         if (matched) {
           if (anyModalOpen && matched !== 'output.clearAll' && matched !== 'general.shortcuts') {
             return;
@@ -1736,6 +2212,8 @@ function SelahCueStudio() {
     copilotOpen,
     trailerOpen,
     bibleModalOpen,
+    mediaPreviewTarget,
+    displayDrawerOpen,
     screenMode,
     outputLayers,
     songJumpBuffer,
@@ -1753,6 +2231,7 @@ function SelahCueStudio() {
     handleImportSlidesFromClipboard,
     commitSongJump,
     notifyShortcut,
+    bible.stepVerse,
   ]);
 
   // Register global OS hotkeys and listen to Tauri system tray / background hotkey actions
@@ -1798,6 +2277,19 @@ function SelahCueStudio() {
       }
     });
   }, [isDesktopRuntime, handleNextSlide, handlePrevSlide, notifyShortcut]);
+
+  // Listen for keyboard navigation commands relayed from the Audience projection window
+  useEffect(() => {
+    return subscribeAudienceCommands((cmd) => {
+      if (cmd === 'next-slide') {
+        handleNextSlide();
+      } else if (cmd === 'prev-slide') {
+        handlePrevSlide();
+      } else if (cmd === 'exit-fullscreen') {
+        setIsAudienceFullscreen(false);
+      }
+    });
+  }, [handleNextSlide, handlePrevSlide]);
 
   const handleRequestPacingAdvice = async () => {
     setPacingLoading(true);
@@ -2847,17 +3339,19 @@ function SelahCueStudio() {
               <Film className="w-3.5 h-3.5" />
             </button>
 
-            {(isDesktopRuntime || desktopMonitors.length > 1) && (
-              <button
-                type="button"
-                onClick={() => void handleAutoPlaceDisplays('both')}
-                title="Auto-Place Audience & Stage on External Displays"
-                aria-label="Auto-Place Audience & Stage"
-                className="hidden sm:inline-flex p-1.5 rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-white dark:bg-[#131316] text-[#4D7C0F] dark:text-[#B5E635] hover:bg-[#F7F7FA] dark:hover:bg-[#1C1C21] transition-colors shrink-0"
-              >
-                <AppWindow className="w-3.5 h-3.5" />
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => setDisplayDrawerOpen(true)}
+              title="External Display Controls"
+              aria-label="Open External Display Controls"
+              className={`hidden sm:inline-flex p-1.5 rounded-lg border transition-colors shrink-0 ${
+                desktopMonitors.length > 1 || isProjectingAudience
+                  ? 'border-[#4D7C0F]/40 dark:border-[#B5E635]/40 bg-[#ECFCCB]/60 dark:bg-[#B5E635]/12 text-[#3F6212] dark:text-[#B5E635]'
+                  : 'border-[#E6E6EB] dark:border-[#242429] bg-white dark:bg-[#131316] text-[#111114] dark:text-[#F4F4F6] hover:bg-[#F7F7FA] dark:hover:bg-[#1C1C21]'
+              }`}
+            >
+              <AppWindow className="w-3.5 h-3.5" />
+            </button>
 
             {isDesktopRuntime ? (
               <>
@@ -2915,25 +3409,10 @@ function SelahCueStudio() {
           <div
             key={view}
             ref={pageScrollRef}
-            onMouseMove={(e) => {
-              lastMousePosRef.current = { clientX: e.clientX, clientY: e.clientY };
-              updateCardSpotlights(e.currentTarget, e.clientX, e.clientY);
-            }}
-            onMouseLeave={(e) => {
-              lastMousePosRef.current = { clientX: -999, clientY: -999 };
-              const cards = e.currentTarget.querySelectorAll<HTMLElement>('.glow-outline-card');
-              cards.forEach((card) => {
-                card.style.setProperty('--spotlight-x', '-999px');
-                card.style.setProperty('--spotlight-y', '-999px');
-              });
-            }}
             onScroll={(e) => {
               const st = e.currentTarget.scrollTop;
               pageScrollPositions.current[view] = st;
               setIsScrolled(st > 10);
-              if (lastMousePosRef.current.clientX !== -999) {
-                updateCardSpotlights(e.currentTarget, lastMousePosRef.current.clientX, lastMousePosRef.current.clientY);
-              }
             }}
             className={`flex-1 min-h-0 relative overscroll-contain flex flex-col ${
               sidebarExpanded
@@ -3013,8 +3492,7 @@ function SelahCueStudio() {
                     firstClassName="shrink-0 md:shrink md:min-h-0"
                     secondClassName="shrink-0 flex-none md:flex-1 md:min-h-0"
                     first={
-                      <div className="glow-outline-card md:h-full rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#101014]/90 backdrop-blur-xl overflow-hidden">
-                        <div className="glow-outline-border" aria-hidden="true" />
+                      <div className="md:h-full rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#101014]/90 backdrop-blur-xl overflow-hidden">
                         <SplitPane
                           storageKey="booth.top2.split"
                           axis="x"
@@ -3327,14 +3805,55 @@ function SelahCueStudio() {
                                 }}
                                 className="flex items-center gap-1 shrink-0 min-w-0"
                               >
-                                <input
-                                  ref={quickCueInputRef}
-                                  type="text"
+                                <ScriptureAutocompleteInput
+                                  inputRef={quickCueInputRef}
                                   value={manualPhrase}
-                                  onChange={(e) => setManualPhrase(e.target.value)}
+                                  onChange={setManualPhrase}
+                                  onCommitScripture={(commit) => {
+                                    bible.navigateTo(
+                                      commit.book.bookNumber,
+                                      commit.chapter,
+                                      commit.selectedVerseNumbers,
+                                    );
+                                    const refLabel =
+                                      commit.startVerse &&
+                                      commit.endVerse &&
+                                      commit.endVerse !== commit.startVerse
+                                        ? `${commit.book.name} ${commit.chapter}:${commit.startVerse}-${commit.endVerse}`
+                                        : commit.startVerse
+                                          ? `${commit.book.name} ${commit.chapter}:${commit.startVerse}`
+                                          : `${commit.book.name} ${commit.chapter}`;
+                                    setManualPhrase(refLabel);
+                                    setCueError(null);
+                                    if (commit.slides[0]) {
+                                      projectCatalogOrAdHoc(
+                                        commit.slides[0],
+                                        commit.title,
+                                        undefined,
+                                        0,
+                                        'scripture',
+                                        commit.slides,
+                                      );
+                                    }
+                                  }}
+                                  onSubmitPhrase={(raw) => {
+                                    if (!raw.trim()) return;
+                                    void analyzeSpokenCue(raw);
+                                  }}
+                                  translationCode={
+                                    bible.activeTranslation?.code ??
+                                    bible.prefs.preferredTranslation
+                                  }
+                                  versesPerSlide={bible.prefs.versesPerSlide}
+                                  includeTranslation={bible.prefs.includeTranslationInSlide}
+                                  showVerseNumbers={bible.prefs.showVerseNumbers}
                                   placeholder="Ref or phrase..."
-                                  aria-label="AI Auto-Cue spoken cue or offline Bible search"
-                                  className="min-w-0 flex-1 px-2.5 py-1.5 rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-[#F7F7FA] dark:bg-[#0F0F12] text-xs text-[#111114] dark:text-[#F4F4F6] placeholder-[#6B6B76] dark:placeholder-[#787882] focus:outline-none focus:ring-1 focus:ring-[#141417] dark:focus:ring-[#B5E635]"
+                                  ariaLabel="AI Auto-Cue spoken cue or offline Bible search"
+                                  dropdownAlign="left"
+                                  paddingClassName="px-2.5 py-1.5"
+                                  textClassName="text-xs"
+                                  wrapperClassName="relative flex-1 min-w-0"
+                                  inputClassName="w-full rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-[#F7F7FA] dark:bg-[#0F0F12] text-[#111114] dark:text-[#F4F4F6] placeholder-[#6B6B76] dark:placeholder-[#787882] focus:outline-none focus:ring-1 focus:ring-[#141417] dark:focus:ring-[#B5E635]"
                                 />
                                 {manualPhrase && (
                                   <button
@@ -3486,6 +4005,7 @@ function SelahCueStudio() {
                               bible={bible}
                               onOpenFullReader={() => setView('bible')}
                               onOpenTranslationsModal={() => setBibleModalOpen(true)}
+                              onPreviewScripture={handlePreviewScripture}
                               onProjectScripture={(slide, title, slides) => {
                                 projectCatalogOrAdHoc(slide, title, undefined, 0, 'scripture', slides);
                               }}
@@ -3504,6 +4024,8 @@ function SelahCueStudio() {
                               onExtraAction={
                                 boothContentTab === 'songs' ? () => setSearchOpen(true) : undefined
                               }
+                              backgroundMediaId={backgroundMedia?.id ?? null}
+                              onSetBackgroundMedia={handleSetBackgroundMedia}
                               onProjectSlides={(slide, title, type, slides, slideIndex) => {
                                 projectCatalogOrAdHoc(
                                   slide,
@@ -3523,67 +4045,102 @@ function SelahCueStudio() {
                             />
                           )
                         }
-                        second={
-                          <section
-                            aria-label="Preview Stage Monitor"
-                            className="@container glow-outline-card h-full rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#121216]/90 backdrop-blur-xl p-3 flex flex-col gap-2 overflow-hidden"
-                          >
-                            <div className="glow-outline-border" aria-hidden="true" />
-                            <div className="flex items-center justify-between gap-2 shrink-0 min-w-0">
-                              <div className="flex items-center gap-1.5 min-w-0">
-                                <Monitor className="w-3.5 h-3.5 text-[#4D7C0F] dark:text-[#B5E635] shrink-0" />
-                                <h2 className="text-xs font-semibold text-[#111114] dark:text-white truncate">
-                                  Preview
-                                </h2>
-                              </div>
-                              <div className="flex items-center gap-1.5 shrink-0">
-                                <span className="text-[11px] font-mono-tabular font-semibold text-[#4D7C0F] dark:text-[#B5E635]">
-                                  {formatDurationClock(segmentRemainingSec)}
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setScreenMode((m) => (m === 'clear' ? 'live' : 'clear'))
-                                  }
-                                  title={screenMode === 'clear' ? 'Go Live' : 'Clear Output'}
-                                  aria-label={screenMode === 'clear' ? 'Go Live' : 'Clear Output'}
-                                  className={`p-1 rounded border transition-colors shrink-0 ${
-                                    screenMode === 'clear'
-                                      ? 'border-[#4D7C0F]/40 dark:border-[#B5E635]/40 bg-[#ECFCCB] dark:bg-[#B5E635]/15 text-[#3F6212] dark:text-[#B5E635]'
-                                      : 'border-[#E6E6EB] dark:border-[#242429] bg-[#F7F7FA] dark:bg-[#18181C] text-[#6B6B76] dark:text-[#8B8B94] hover:text-[#111114] dark:hover:text-white'
-                                  }`}
-                                >
-                                  <Eraser className="w-3 h-3" />
-                                </button>
-                              </div>
-                            </div>
-
-                            <div className="flex-1 min-h-0 rounded-lg bg-[#0B0B0E] border border-[#1F1F24] p-3 flex flex-col justify-center items-center text-center overflow-hidden">
-                              {activeSlide?.mediaRef ? (
-                                <div className="flex-1 min-h-0 w-full rounded overflow-hidden bg-black">
-                                  <MediaProjectionSurface
-                                    mediaRef={activeSlide.mediaRef}
-                                    mediaSync={mediaSync}
-                                    mode="thumbnail"
-                                  />
+                        second={(() => {
+                          const previewSlide = monitorPreview?.slide ?? activeSlide;
+                          const previewHasBg = Boolean(
+                            backgroundMedia?.kind === 'image' &&
+                              !outputLayers.clearBackground &&
+                              !previewSlide?.mediaRef,
+                          );
+                          return (
+                            <section
+                              aria-label="Preview Stage Monitor"
+                              className="@container h-full rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#121216]/90 backdrop-blur-xl p-3 flex flex-col gap-2 overflow-hidden"
+                            >
+                              <div className="flex items-center justify-between gap-2 shrink-0 min-w-0">
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <Monitor className="w-3.5 h-3.5 text-[#4D7C0F] dark:text-[#B5E635] shrink-0" />
+                                  <h2 className="text-xs font-semibold text-[#111114] dark:text-white truncate">
+                                    {monitorPreview ? `Preview · ${monitorPreview.title}` : 'Preview'}
+                                  </h2>
                                 </div>
-                              ) : activeSlide ? (
-                                <div className="py-1 space-y-1 max-w-full min-h-0">
-                                  {activeSlide.heading && (
-                                    <p className="text-[11px] font-medium text-[#B5E635] truncate">
-                                      {activeSlide.heading}
-                                    </p>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  {monitorPreview && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setMonitorPreview(null)}
+                                      title="Return preview to live output"
+                                      aria-label="Clear monitor preview"
+                                      className="p-1 rounded border border-[#E6E6EB] dark:border-[#242429] bg-[#F7F7FA] dark:bg-[#18181C] text-[#6B6B76] dark:text-[#8B8B94] hover:text-[#111114] dark:hover:text-white"
+                                    >
+                                      <X className="w-3 h-3" />
+                                    </button>
                                   )}
-                                  <p className="text-xs font-medium text-[#F4F4F6] line-clamp-5 whitespace-pre-line leading-snug">
-                                    {activeSlide.body}
-                                  </p>
+                                  <span className="text-[11px] font-mono-tabular font-semibold text-[#4D7C0F] dark:text-[#B5E635]">
+                                    {formatDurationClock(segmentRemainingSec)}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setScreenMode((m) => (m === 'clear' ? 'live' : 'clear'))
+                                    }
+                                    title={screenMode === 'clear' ? 'Go Live' : 'Clear Output'}
+                                    aria-label={screenMode === 'clear' ? 'Go Live' : 'Clear Output'}
+                                    className={`p-1 rounded border transition-colors shrink-0 ${
+                                      screenMode === 'clear'
+                                        ? 'border-[#4D7C0F]/40 dark:border-[#B5E635]/40 bg-[#ECFCCB] dark:bg-[#B5E635]/15 text-[#3F6212] dark:text-[#B5E635]'
+                                        : 'border-[#E6E6EB] dark:border-[#242429] bg-[#F7F7FA] dark:bg-[#18181C] text-[#6B6B76] dark:text-[#8B8B94] hover:text-[#111114] dark:hover:text-white'
+                                    }`}
+                                  >
+                                    <Eraser className="w-3 h-3" />
+                                  </button>
                                 </div>
-                              ) : (
-                                <Monitor className="w-5 h-5 text-[#6B6B76]" />
-                              )}
-                            </div>
-                          </section>
-                        }
+                              </div>
+
+                              <div className="relative flex-1 min-h-0 rounded-lg bg-[#0B0B0E] border border-[#1F1F24] p-3 flex flex-col justify-center items-center text-center overflow-hidden">
+                                {previewHasBg && backgroundMedia && (
+                                  <>
+                                    <div className="absolute inset-0 z-0 pointer-events-none">
+                                      <MediaProjectionSurface
+                                        mediaRef={backgroundMedia}
+                                        mode="thumbnail"
+                                        aspectFitMode="cover"
+                                      />
+                                    </div>
+                                    <div
+                                      className="absolute inset-0 z-0 pointer-events-none bg-black"
+                                      style={{ opacity: backgroundOverlayOpacity }}
+                                    />
+                                  </>
+                                )}
+                                <div className="relative z-10 flex-1 min-h-0 w-full flex flex-col justify-center items-center">
+                                  {previewSlide?.mediaRef ? (
+                                    <div className="flex-1 min-h-0 w-full rounded overflow-hidden bg-black">
+                                      <MediaProjectionSurface
+                                        mediaRef={previewSlide.mediaRef}
+                                        mediaSync={mediaSync}
+                                        mode="thumbnail"
+                                      />
+                                    </div>
+                                  ) : previewSlide ? (
+                                    <div className="py-1 space-y-1 max-w-full min-h-0">
+                                      {previewSlide.heading && (
+                                        <p className="text-[11px] font-medium text-[#B5E635] truncate drop-shadow">
+                                          {previewSlide.heading}
+                                        </p>
+                                      )}
+                                      <p className="text-xs font-medium text-[#F4F4F6] line-clamp-5 whitespace-pre-line leading-snug drop-shadow">
+                                        {previewSlide.body}
+                                      </p>
+                                    </div>
+                                  ) : (
+                                    <Monitor className="w-5 h-5 text-[#6B6B76]" />
+                                  )}
+                                </div>
+                              </div>
+                            </section>
+                          );
+                        })()}
                       />
                     }
                   />
@@ -3602,9 +4159,8 @@ function SelahCueStudio() {
                     first={
                       <section
                         id="booth-output"
-                        className="@container glow-outline-card scroll-mt-4 h-full rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#101014]/90 backdrop-blur-xl p-3.5 flex flex-col gap-2.5 overflow-hidden"
+                        className="@container scroll-mt-4 h-full rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#101014]/90 backdrop-blur-xl p-3.5 flex flex-col gap-2.5 overflow-hidden"
                       >
-                        <div className="glow-outline-border" aria-hidden="true" />
                         <div className="flex flex-wrap items-center justify-between gap-2 shrink-0 min-w-0">
                           <div className="flex items-center gap-2 min-w-0">
                             <Tv className="w-3.5 h-3.5 text-[#4D7C0F] dark:text-[#B5E635] shrink-0" />
@@ -3663,64 +4219,101 @@ function SelahCueStudio() {
                           </div>
                         </div>
 
-                        <div className="flex-1 min-h-0 rounded-xl bg-[#08080A] border border-[#1F1F24] p-4 flex flex-col justify-center items-center text-center overflow-hidden">
-                          {screenMode === 'black' ? (
-                            <span className="text-xs text-[#6B6B76]">Black</span>
-                          ) : screenMode === 'logo' ? (
-                            <div className="space-y-1.5">
-                              <Radio className="w-7 h-7 text-[#B5E635] mx-auto" />
-                              <p className="text-sm font-semibold text-white truncate">
-                                {activeService?.title || 'SelahCue'}
-                              </p>
-                            </div>
-                          ) : screenMode === 'clear' || outputLayers.clearSlideText || !activeSlide ? (
-                            <div className="flex flex-col items-center gap-1.5 text-[#6B6B76]">
-                              <Eraser className="w-5 h-5" />
-                              {outputLayers.clearSlideText && (
-                                <span className="text-[11px]">Text cleared (F2)</span>
-                              )}
-                            </div>
-                          ) : activeSlide.mediaRef && !outputLayers.clearBackground ? (
-                            <div className="flex-1 min-h-0 w-full rounded-md overflow-hidden bg-black">
-                              <MediaProjectionSurface
-                                mediaRef={activeSlide.mediaRef}
-                                mediaSync={mediaSync}
-                                mode="thumbnail"
-                              />
-                            </div>
-                          ) : (
-                            <div className="py-1 space-y-1.5 max-w-full min-h-0 px-2">
-                              {activeSlide.heading && (
-                                <p className="text-xs font-medium text-[#B5E635] truncate">
-                                  {activeSlide.heading}
+                        <div className="relative flex-1 min-h-0 rounded-xl bg-[#08080A] border border-[#1F1F24] p-4 flex flex-col justify-center items-center text-center overflow-hidden">
+                          {backgroundMedia?.kind === 'image' &&
+                            !outputLayers.clearBackground &&
+                            screenMode !== 'black' &&
+                            !activeSlide?.mediaRef && (
+                              <>
+                                <div className="absolute inset-0 z-0 pointer-events-none">
+                                  <MediaProjectionSurface
+                                    mediaRef={backgroundMedia}
+                                    mode="thumbnail"
+                                    aspectFitMode="cover"
+                                  />
+                                </div>
+                                <div
+                                  className="absolute inset-0 z-0 pointer-events-none bg-black"
+                                  style={{ opacity: backgroundOverlayOpacity }}
+                                />
+                              </>
+                            )}
+                          <div className="relative z-10 flex-1 min-h-0 w-full flex flex-col justify-center items-center">
+                            {screenMode === 'black' ? (
+                              <span className="text-xs text-[#6B6B76]">Black</span>
+                            ) : screenMode === 'logo' ? (
+                              <div className="space-y-1.5">
+                                <Radio className="w-7 h-7 text-[#B5E635] mx-auto drop-shadow" />
+                                <p className="text-sm font-semibold text-white truncate drop-shadow">
+                                  {activeService?.title || 'SelahCue'}
                                 </p>
-                              )}
-                              <p className="text-sm @[340px]:text-base font-semibold text-white whitespace-pre-line leading-snug line-clamp-5">
-                                {activeSlide.body}
-                              </p>
-                            </div>
-                          )}
+                              </div>
+                            ) : screenMode === 'clear' || outputLayers.clearSlideText || !activeSlide ? (
+                              <div className="flex flex-col items-center gap-1.5 text-[#6B6B76]">
+                                <Eraser className="w-5 h-5" />
+                                {outputLayers.clearSlideText && (
+                                  <span className="text-[11px]">Text cleared (F2)</span>
+                                )}
+                              </div>
+                            ) : activeSlide.mediaRef && !outputLayers.clearBackground ? (
+                              <div className="flex-1 min-h-0 w-full rounded-md overflow-hidden bg-black">
+                                <MediaProjectionSurface
+                                  mediaRef={activeSlide.mediaRef}
+                                  mediaSync={mediaSync}
+                                  mode="thumbnail"
+                                />
+                              </div>
+                            ) : (
+                              <div className="py-1 space-y-1.5 max-w-full min-h-0 px-2">
+                                {activeSlide.heading && (
+                                  <p className="text-xs font-medium text-[#B5E635] truncate drop-shadow">
+                                    {activeSlide.heading}
+                                  </p>
+                                )}
+                                <p className="text-sm @[340px]:text-base font-semibold text-white whitespace-pre-line leading-snug line-clamp-5 drop-shadow">
+                                  {activeSlide.body}
+                                </p>
+                              </div>
+                            )}
+                          </div>
                         </div>
 
-                        <div className="flex items-center justify-end gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={handlePrevSlide}
-                            title="Previous slide"
-                            aria-label="Previous slide"
-                            className="p-1.5 rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-white dark:bg-[#151519] text-[#111114] dark:text-[#F4F4F6] hover:bg-[#EFEFF4] dark:hover:bg-[#1C1C21]"
-                          >
-                            <ChevronLeft className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={handleNextSlide}
-                            title="Next slide"
-                            aria-label="Next slide"
-                            className="p-1.5 rounded-lg bg-[#141417] dark:bg-white text-white dark:text-[#0B0B0D] hover:opacity-90 shrink-0"
-                          >
-                            <ChevronRight className="w-4 h-4" />
-                          </button>
+                        <div className="flex items-center justify-between gap-1.5 shrink-0">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            {backgroundMedia && (
+                              <button
+                                type="button"
+                                onClick={() => handleSetBackgroundMedia(null)}
+                                title={`Clear background (${backgroundMedia.name})`}
+                                aria-label={`Clear background (${backgroundMedia.name})`}
+                                className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-[#4D7C0F]/35 dark:border-[#B5E635]/35 bg-[#ECFCCB] dark:bg-[#B5E635]/10 text-[11px] font-medium text-[#3F6212] dark:text-[#B5E635] truncate max-w-[180px]"
+                              >
+                                <ImagePlus className="w-3 h-3 shrink-0" />
+                                <span className="truncate">{backgroundMedia.name}</span>
+                                <X className="w-3 h-3 shrink-0" />
+                              </button>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={handlePrevSlide}
+                              title="Previous slide"
+                              aria-label="Previous slide"
+                              className="p-1.5 rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-white dark:bg-[#151519] text-[#111114] dark:text-[#F4F4F6] hover:bg-[#EFEFF4] dark:hover:bg-[#1C1C21]"
+                            >
+                              <ChevronLeft className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleNextSlide}
+                              title="Next slide"
+                              aria-label="Next slide"
+                              className="p-1.5 rounded-lg bg-[#141417] dark:bg-white text-white dark:text-[#0B0B0D] hover:opacity-90 shrink-0"
+                            >
+                              <ChevronRight className="w-4 h-4" />
+                            </button>
+                          </div>
                         </div>
                       </section>
                     }
@@ -3732,9 +4325,8 @@ function SelahCueStudio() {
                       return (
                         <section
                           aria-label="Active Cue Queue"
-                          className="@container glow-outline-card h-full rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#121216]/90 backdrop-blur-xl p-3.5 flex flex-col gap-2 overflow-hidden"
+                          className="@container h-full rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#121216]/90 backdrop-blur-xl p-3.5 flex flex-col gap-2 overflow-hidden"
                         >
-                          <div className="glow-outline-border" aria-hidden="true" />
                           <div className="flex items-center justify-between gap-2 shrink-0 min-w-0">
                             <div className="flex items-center gap-1.5 min-w-0">
                               <ListMusic className="w-3.5 h-3.5 text-[#4D7C0F] dark:text-[#B5E635] shrink-0" />
@@ -3853,9 +4445,8 @@ function SelahCueStudio() {
               first={
                     <section
                       id="booth-timekeeper"
-                      className="@container glow-outline-card scroll-mt-4 h-full rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#121216]/90 backdrop-blur-xl p-4 @[380px]:p-5 flex flex-col gap-3 overflow-hidden"
+                      className="@container scroll-mt-4 h-full rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#121216]/90 backdrop-blur-xl p-4 @[380px]:p-5 flex flex-col gap-3 overflow-hidden"
                     >
-                      <div className="glow-outline-border" aria-hidden="true" />
                       <div className="flex flex-wrap items-center justify-between gap-2 shrink-0 min-w-0">
                         <div className="min-w-0">
                           <h2 className="text-sm font-semibold text-[#111114] dark:text-white truncate">
@@ -3869,10 +4460,11 @@ function SelahCueStudio() {
                           type="button"
                           onClick={() => void handleRequestPacingAdvice()}
                           disabled={pacingLoading || segments.length === 0}
-                          className="px-2.5 py-1.5 rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-[#F7F7FA] dark:bg-[#18181C] text-xs font-medium text-[#4D7C0F] dark:text-[#B5E635] hover:bg-[#EFEFF4] dark:hover:bg-[#1F1F24] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                          title={pacingLoading ? 'Analyzing pacing...' : 'AI Rebalance Pacing'}
+                          aria-label={pacingLoading ? 'Analyzing pacing...' : 'AI Rebalance Pacing'}
+                          className="p-2 rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-[#F7F7FA] dark:bg-[#18181C] text-[#4D7C0F] dark:text-[#B5E635] hover:bg-[#EFEFF4] dark:hover:bg-[#1F1F24] inline-flex items-center justify-center disabled:opacity-40 shrink-0"
                         >
-                          <Clock className="w-3.5 h-3.5" />
-                          {pacingLoading ? 'Analyzing...' : 'AI Rebalance'}
+                          <Clock className={`w-3.5 h-3.5 ${pacingLoading ? 'animate-spin' : ''}`} />
                         </button>
                       </div>
 
@@ -3947,9 +4539,11 @@ function SelahCueStudio() {
                               }
                             }}
                             disabled={activeSegmentIdx + 1 >= segments.length}
-                            className="py-2 px-3 rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-white dark:bg-[#151519] text-xs font-medium text-[#111114] dark:text-[#F4F4F6] hover:bg-[#EFEFF4] dark:hover:bg-[#1C1C21] disabled:opacity-40 whitespace-nowrap shrink-0"
+                            title="Next segment"
+                            aria-label="Next segment"
+                            className="p-2 rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-white dark:bg-[#151519] text-[#111114] dark:text-[#F4F4F6] hover:bg-[#EFEFF4] dark:hover:bg-[#1C1C21] disabled:opacity-40 shrink-0 inline-flex items-center justify-center"
                           >
-                            Next
+                            <ChevronRight className="w-3.5 h-3.5" />
                           </button>
                         </div>
                       </div>
@@ -3981,8 +4575,7 @@ function SelahCueStudio() {
                     </section>
                   }
                   second={
-                    <section className="glow-outline-card h-full rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#121216]/90 backdrop-blur-xl overflow-hidden flex flex-col">
-                      <div className="glow-outline-border" aria-hidden="true" />
+                    <section className="h-full rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#121216]/90 backdrop-blur-xl overflow-hidden flex flex-col">
                       <div className="px-5 py-3.5 border-b border-[#E6E6EB] dark:border-[#1F1F24] flex flex-wrap items-center justify-between gap-2 shrink-0">
                         <div>
                           <h2 className="text-sm font-semibold text-[#111114] dark:text-white">
@@ -3996,18 +4589,20 @@ function SelahCueStudio() {
                           <button
                             type="button"
                             onClick={() => setView('schedule')}
-                            className="px-2.5 py-1.5 rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-white dark:bg-[#141418] text-xs font-medium text-[#6B6B76] dark:text-[#A1A1AA] hover:text-[#111114] dark:hover:text-white hover:bg-[#F7F7FA] dark:hover:bg-[#1C1C22] inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                            title="Edit Schedule"
+                            aria-label="Edit Schedule"
+                            className="p-2 rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-white dark:bg-[#141418] text-[#6B6B76] dark:text-[#A1A1AA] hover:text-[#111114] dark:hover:text-white hover:bg-[#F7F7FA] dark:hover:bg-[#1C1C22] inline-flex items-center justify-center shrink-0"
                           >
                             <CalendarClock className="w-3.5 h-3.5" />
-                            Edit Schedule
                           </button>
                           <button
                             type="button"
                             onClick={() => setSlideBuilderOpen(true)}
-                            className="px-2.5 py-1.5 rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-[#F7F7FA] dark:bg-[#18181C] text-xs font-medium text-[#111114] dark:text-[#F4F4F6] hover:bg-[#EFEFF4] dark:hover:bg-[#1F1F24] inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                            title="Add segment"
+                            aria-label="Add segment"
+                            className="p-2 rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-[#F7F7FA] dark:bg-[#18181C] text-[#111114] dark:text-[#F4F4F6] hover:bg-[#EFEFF4] dark:hover:bg-[#1F1F24] inline-flex items-center justify-center shrink-0"
                           >
                             <Plus className="w-3.5 h-3.5" />
-                            Add
                           </button>
                         </div>
                       </div>
@@ -4090,8 +4685,7 @@ function SelahCueStudio() {
               maxHeightPx={900}
               collapseBelow="md"
             >
-              <section className="glow-outline-card h-full rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#121216]/90 backdrop-blur-xl overflow-hidden flex flex-col">
-                <div className="glow-outline-border" aria-hidden="true" />
+              <section className="h-full rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#121216]/90 backdrop-blur-xl overflow-hidden flex flex-col">
                 <div className="shrink-0 flex flex-wrap items-center justify-between gap-4 px-5 sm:px-6 py-4 border-b border-[#E6E6EB] dark:border-[#1F1F24]">
                   <div className="min-w-0">
                     <h2 className="text-sm font-semibold text-[#111114] dark:text-white">
@@ -4101,23 +4695,28 @@ function SelahCueStudio() {
                       Adjust planned segment lengths or add Scripture, lyric, and sermon decks
                     </p>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setAudioUploadOpen(true)}
-                      className="px-3.5 py-2 rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-[#F7F7FA] dark:bg-[#18181C] text-xs font-medium text-[#111114] dark:text-[#F4F4F6] hover:bg-[#EFEFF4] dark:hover:bg-[#1F1F24] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                    >
-                      <FileAudio className="w-3.5 h-3.5" />
-                      Import from Audio
-                    </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
                     <button
                       type="button"
                       onClick={() => setSlideBuilderOpen(true)}
-                      className="px-3.5 py-2 rounded-lg bg-[#141417] dark:bg-[#B5E635] text-white dark:text-[#0B0B0D] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                      title="Add new segment"
+                      aria-label="Add new segment"
+                      className="px-3 py-1.5 rounded-lg bg-[#141417] dark:bg-[#B5E635] text-white dark:text-[#0B0B0D] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
                     >
                       <Plus className="w-3.5 h-3.5" />
-                      Add New Segment
+                      Segment
                     </button>
+                    <CompactActionMenu
+                      label="More schedule actions"
+                      items={[
+                        {
+                          id: 'import-audio',
+                          label: 'Import from Audio',
+                          icon: FileAudio,
+                          onClick: () => setAudioUploadOpen(true),
+                        },
+                      ]}
+                    />
                   </div>
                 </div>
 
@@ -4197,89 +4796,102 @@ function SelahCueStudio() {
                             </p>
                           </div>
 
-                          <div className="flex items-center gap-2 shrink-0">
-                            <button
-                              type="button"
-                              disabled={idx === 0}
-                              aria-label={`Move ${seg.title} up`}
-                              onClick={() => {
-                                const next = [...segments];
-                                [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
-                                undoClipboard.recordMutation(`Move "${seg.title}" up`, segments, next);
-                                void reorderSegments(idx, idx - 1);
-                              }}
-                              className="p-1.5 rounded-lg border border-[#E6E6EB] dark:border-[#242429] text-[#6B6B76] dark:text-[#8B8B94] hover:text-[#111114] dark:hover:text-white disabled:opacity-35"
-                            >
-                              <ArrowUp className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={idx === segments.length - 1}
-                              aria-label={`Move ${seg.title} down`}
-                              onClick={() => {
-                                const next = [...segments];
-                                [next[idx], next[idx + 1]] = [next[idx + 1], next[idx]];
-                                undoClipboard.recordMutation(`Move "${seg.title}" down`, segments, next);
-                                void reorderSegments(idx, idx + 1);
-                              }}
-                              className="p-1.5 rounded-lg border border-[#E6E6EB] dark:border-[#242429] text-[#6B6B76] dark:text-[#8B8B94] hover:text-[#111114] dark:hover:text-white disabled:opacity-35"
-                            >
-                              <ArrowDown className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              aria-label={`Decrease duration for ${seg.title}`}
-                              onClick={() => {
-                                const nextSec = Math.max(60, seg.plannedDurationSec - 60);
-                                undoClipboard.recordMutation(
-                                  `Shorten "${seg.title}"`,
-                                  segments,
-                                  segments.map((s) =>
-                                    s.id === seg.id ? { ...s, plannedDurationSec: nextSec } : s,
-                                  ),
-                                );
-                                void updateSegmentDuration(seg.id, nextSec);
-                              }}
-                              className="px-2.5 py-1 rounded-lg border border-[#E6E6EB] dark:border-[#242429] text-xs font-mono-tabular text-[#111114] dark:text-[#F4F4F6] hover:bg-[#F7F7FA] dark:hover:bg-[#1C1C21]"
-                            >
-                              -1m
-                            </button>
-                            <span className="w-14 text-center text-xs font-mono-tabular font-semibold text-[#111114] dark:text-[#F4F4F6]">
-                              {formatDurationClock(seg.plannedDurationSec)}
-                            </span>
-                            <button
-                              type="button"
-                              aria-label={`Increase duration for ${seg.title}`}
-                              onClick={() => {
-                                const nextSec = seg.plannedDurationSec + 60;
-                                undoClipboard.recordMutation(
-                                  `Extend "${seg.title}"`,
-                                  segments,
-                                  segments.map((s) =>
-                                    s.id === seg.id ? { ...s, plannedDurationSec: nextSec } : s,
-                                  ),
-                                );
-                                void updateSegmentDuration(seg.id, nextSec);
-                              }}
-                              className="px-2.5 py-1 rounded-lg border border-[#E6E6EB] dark:border-[#242429] text-xs font-mono-tabular text-[#111114] dark:text-[#F4F4F6] hover:bg-[#F7F7FA] dark:hover:bg-[#1C1C21]"
-                            >
-                              +1m
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                undoClipboard.recordMutation(
-                                  `Delete "${seg.title}"`,
-                                  segments,
-                                  segments.filter((s) => s.id !== seg.id),
-                                );
-                                void deleteSegment(seg.id);
-                              }}
-                              aria-label={`Delete ${seg.title}`}
-                              className="p-2 rounded-lg text-[#6B6B76] hover:text-rose-500 transition-colors"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <div className="inline-flex items-center rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-[#F7F7FA] dark:bg-[#18181C] p-0.5">
+                              <button
+                                type="button"
+                                title="Decrease duration by 1 minute"
+                                aria-label={`Decrease duration for ${seg.title}`}
+                                onClick={() => {
+                                  const nextSec = Math.max(60, seg.plannedDurationSec - 60);
+                                  undoClipboard.recordMutation(
+                                    `Shorten "${seg.title}"`,
+                                    segments,
+                                    segments.map((s) =>
+                                      s.id === seg.id ? { ...s, plannedDurationSec: nextSec } : s,
+                                    ),
+                                  );
+                                  void updateSegmentDuration(seg.id, nextSec);
+                                }}
+                                className="p-1 rounded text-[#111114] dark:text-[#F4F4F6] hover:bg-white dark:hover:bg-[#24242B]"
+                              >
+                                <Minus className="w-3 h-3" />
+                              </button>
+                              <span className="w-12 text-center text-xs font-mono-tabular font-semibold text-[#111114] dark:text-[#F4F4F6]">
+                                {formatDurationClock(seg.plannedDurationSec)}
+                              </span>
+                              <button
+                                type="button"
+                                title="Increase duration by 1 minute"
+                                aria-label={`Increase duration for ${seg.title}`}
+                                onClick={() => {
+                                  const nextSec = seg.plannedDurationSec + 60;
+                                  undoClipboard.recordMutation(
+                                    `Extend "${seg.title}"`,
+                                    segments,
+                                    segments.map((s) =>
+                                      s.id === seg.id ? { ...s, plannedDurationSec: nextSec } : s,
+                                    ),
+                                  );
+                                  void updateSegmentDuration(seg.id, nextSec);
+                                }}
+                                className="p-1 rounded text-[#111114] dark:text-[#F4F4F6] hover:bg-white dark:hover:bg-[#24242B]"
+                              >
+                                <Plus className="w-3 h-3" />
+                              </button>
+                            </div>
+                            <CompactActionMenu
+                              label={`Actions for ${seg.title}`}
+                              items={[
+                                {
+                                  id: 'move-up',
+                                  label: 'Move Up',
+                                  icon: ArrowUp,
+                                  disabled: idx === 0,
+                                  onClick: () => {
+                                    const next = [...segments];
+                                    [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+                                    undoClipboard.recordMutation(`Move "${seg.title}" up`, segments, next);
+                                    void reorderSegments(idx, idx - 1);
+                                  },
+                                },
+                                {
+                                  id: 'move-down',
+                                  label: 'Move Down',
+                                  icon: ArrowDown,
+                                  disabled: idx === segments.length - 1,
+                                  onClick: () => {
+                                    const next = [...segments];
+                                    [next[idx], next[idx + 1]] = [next[idx + 1], next[idx]];
+                                    undoClipboard.recordMutation(`Move "${seg.title}" down`, segments, next);
+                                    void reorderSegments(idx, idx + 1);
+                                  },
+                                },
+                                {
+                                  id: 'rename',
+                                  label: 'Rename',
+                                  icon: Pencil,
+                                  onClick: () => {
+                                    setRenamingSegmentId(seg.id);
+                                    setRenameDraft(seg.title);
+                                  },
+                                },
+                                {
+                                  id: 'delete',
+                                  label: 'Delete',
+                                  icon: Trash2,
+                                  danger: true,
+                                  onClick: () => {
+                                    undoClipboard.recordMutation(
+                                      `Delete "${seg.title}"`,
+                                      segments,
+                                      segments.filter((s) => s.id !== seg.id),
+                                    );
+                                    void deleteSegment(seg.id);
+                                  },
+                                },
+                              ]}
+                            />
                           </div>
                         </div>
                       );
@@ -4330,10 +4942,12 @@ function SelahCueStudio() {
                   <button
                     type="button"
                     onClick={() => libraryFileInputRef.current?.click()}
-                    className="px-3.5 py-2 rounded-lg bg-[#141417] dark:bg-[#B5E635] text-white dark:text-[#0B0B0D] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                    title="Upload media files"
+                    aria-label="Upload media files"
+                    className="px-3 py-1.5 rounded-lg bg-[#141417] dark:bg-[#B5E635] text-white dark:text-[#0B0B0D] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
                   >
                     <Upload className="w-3.5 h-3.5" />
-                    Upload Files
+                    Upload
                   </button>
                 </div>
 
@@ -4370,6 +4984,8 @@ function SelahCueStudio() {
                           <div className="flex items-center gap-1.5">
                             <button
                               type="button"
+                              title={`Project ${meta.name}`}
+                              aria-label={`Project ${meta.name}`}
                               onClick={() => {
                                 const slides =
                                   meta.kind === 'pdf'
@@ -4378,39 +4994,68 @@ function SelahCueStudio() {
                                 projectCatalogOrAdHoc(slides[0], meta.name, undefined, 0, 'slide', slides);
                                 setView('booth');
                               }}
-                              className="px-2.5 py-1 rounded-md bg-[#141417] dark:bg-white text-white dark:text-[#0B0B0D] text-[11px] font-semibold"
+                              className="p-1.5 rounded-lg bg-[#141417] dark:bg-white text-white dark:text-[#0B0B0D] hover:opacity-90 inline-flex items-center justify-center shrink-0"
                             >
-                              Project
+                              <Play className="w-3.5 h-3.5 fill-current" />
                             </button>
                             <button
                               type="button"
-                              onClick={() => {
-                                const slides =
-                                  meta.kind === 'pdf'
-                                    ? createSlidesForPdf(meta)
-                                    : [createSlideForMedia(meta)];
-                                void handleAddSlidesToService(meta.name, 'slide', slides);
-                              }}
-                              className="px-2.5 py-1 rounded-md border border-[#E6E6EB] dark:border-[#2A2A32] text-[11px] font-medium"
-                            >
-                              Queue
-                            </button>
-                            <button
-                              type="button"
+                              title={`Preview ${meta.name}`}
+                              aria-label={`Preview ${meta.name}`}
                               onClick={() => setMediaPreviewTarget({ source: 'media', meta })}
-                              className="px-2.5 py-1 rounded-md border border-[#E6E6EB] dark:border-[#2A2A32] text-[11px] font-medium"
+                              className="p-1.5 rounded-lg border border-[#E6E6EB] dark:border-[#2A2A32] bg-[#F7F7FA] dark:bg-[#18181D] text-[#111114] dark:text-[#F4F4F6] hover:bg-[#EFEFF4] dark:hover:bg-[#222228] inline-flex items-center justify-center shrink-0"
                             >
-                              Preview
+                              <Eye className="w-3.5 h-3.5" />
                             </button>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => void deleteMediaFile(meta.id)}
-                            aria-label={`Delete ${meta.name}`}
-                            className="p-1 rounded-md text-[#6B6B76] hover:text-rose-500 transition-colors"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          <CompactActionMenu
+                            label={`Actions for ${meta.name}`}
+                            items={[
+                              ...(meta.kind === 'image'
+                                ? [
+                                    {
+                                      id: 'set-bg',
+                                      label:
+                                        backgroundMedia?.id === meta.id
+                                          ? 'Clear Background'
+                                          : 'Set as Background',
+                                      icon: ImagePlus,
+                                      onClick: () => {
+                                        if (backgroundMedia?.id === meta.id) {
+                                          handleSetBackgroundMedia(null);
+                                        } else {
+                                          handleSetBackgroundMedia({
+                                            id: meta.id,
+                                            kind: 'image',
+                                            mimeType: meta.mimeType,
+                                            name: meta.name,
+                                          });
+                                        }
+                                      },
+                                    },
+                                  ]
+                                : []),
+                              {
+                                id: 'queue',
+                                label: 'Add to Service Queue',
+                                icon: ListPlus,
+                                onClick: () => {
+                                  const slides =
+                                    meta.kind === 'pdf'
+                                      ? createSlidesForPdf(meta)
+                                      : [createSlideForMedia(meta)];
+                                  void handleAddSlidesToService(meta.name, 'slide', slides);
+                                },
+                              },
+                              {
+                                id: 'delete',
+                                label: 'Delete File',
+                                icon: Trash2,
+                                danger: true,
+                                onClick: () => void deleteMediaFile(meta.id),
+                              },
+                            ]}
+                          />
                         </div>
                       </div>
                     ))}
@@ -4436,22 +5081,25 @@ function SelahCueStudio() {
                   ))}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
                     onClick={() => setSearchOpen(true)}
-                    className="px-3.5 py-2 rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-white dark:bg-[#131316] text-xs font-medium text-[#111114] dark:text-[#F4F4F6] hover:bg-[#F7F7FA] dark:hover:bg-[#1C1C21] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                    title="Semantic Match Search"
+                    aria-label="Semantic Match Search"
+                    className="p-2 rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-white dark:bg-[#131316] text-[#111114] dark:text-[#F4F4F6] hover:bg-[#F7F7FA] dark:hover:bg-[#1C1C21] inline-flex items-center justify-center shrink-0"
                   >
                     <Search className="w-3.5 h-3.5" />
-                    Semantic Match
                   </button>
                   <button
                     type="button"
                     onClick={() => setSlideBuilderOpen(true)}
-                    className="px-3.5 py-2 rounded-lg bg-[#141417] dark:bg-[#B5E635] text-white dark:text-[#0B0B0D] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                    title="New Library Deck"
+                    aria-label="New Library Deck"
+                    className="px-3 py-1.5 rounded-lg bg-[#141417] dark:bg-[#B5E635] text-white dark:text-[#0B0B0D] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    New Library Deck
+                    Deck
                   </button>
                 </div>
               </div>
@@ -4473,9 +5121,8 @@ function SelahCueStudio() {
                   {filteredLibrary.map((item) => (
                     <div
                       key={item.id}
-                      className="glow-outline-card rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#121216]/90 backdrop-blur-xl p-5 flex flex-col justify-between gap-4"
+                      className="rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#121216]/90 backdrop-blur-xl p-5 flex flex-col justify-between gap-4"
                     >
-                      <div className="glow-outline-border" aria-hidden="true" />
                       <div className="space-y-1.5">
                         <p className="text-xs text-[#6B6B76] dark:text-[#8B8B94] capitalize">
                           {item.category} · {item.slides.length} slides
@@ -4489,58 +5136,60 @@ function SelahCueStudio() {
                       </div>
 
                       <div className="flex items-center justify-between gap-2 pt-3 border-t border-[#E6E6EB] dark:border-[#1F1F24]">
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (item.slides[0]) {
-                                const segType: SegmentType =
-                                  item.category === 'song'
-                                    ? 'lyrics'
-                                    : item.category === 'scripture'
-                                      ? 'scripture'
-                                      : 'slide';
-                                projectCatalogOrAdHoc(
-                                  item.slides[0],
-                                  item.title,
-                                  undefined,
-                                  0,
-                                  segType,
-                                  item.slides,
-                                );
-                                setView('booth');
-                              }
-                            }}
-                            className="px-3 py-1.5 rounded-lg bg-[#141417] dark:bg-white text-white dark:text-[#0B0B0D] text-xs font-semibold hover:opacity-90 whitespace-nowrap shrink-0"
-                          >
-                            Project
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void handleAddSlidesToService(
-                                item.title,
+                        <button
+                          type="button"
+                          title={`Project ${item.title}`}
+                          aria-label={`Project ${item.title}`}
+                          onClick={() => {
+                            if (item.slides[0]) {
+                              const segType: SegmentType =
                                 item.category === 'song'
                                   ? 'lyrics'
                                   : item.category === 'scripture'
                                     ? 'scripture'
-                                    : 'slide',
+                                    : 'slide';
+                              projectCatalogOrAdHoc(
+                                item.slides[0],
+                                item.title,
+                                undefined,
+                                0,
+                                segType,
                                 item.slides,
-                              )
+                              );
+                              setView('booth');
                             }
-                            className="px-3 py-1.5 rounded-lg border border-[#E6E6EB] dark:border-[#242429] text-xs font-medium text-[#111114] dark:text-[#F4F4F6] hover:bg-[#F7F7FA] dark:hover:bg-[#1C1C21] whitespace-nowrap shrink-0"
-                          >
-                            Add to Service
-                          </button>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => void deleteLibraryItem(item.id)}
-                          aria-label={`Remove ${item.title}`}
-                          className="p-1.5 rounded-lg text-[#6B6B76] hover:text-rose-500 transition-colors"
+                          }}
+                          className="p-1.5 rounded-lg bg-[#141417] dark:bg-white text-white dark:text-[#0B0B0D] hover:opacity-90 inline-flex items-center justify-center shrink-0"
                         >
-                          <Trash2 className="w-4 h-4" />
+                          <Play className="w-3.5 h-3.5 fill-current" />
                         </button>
+                        <CompactActionMenu
+                          label={`Actions for ${item.title}`}
+                          items={[
+                            {
+                              id: 'add-service',
+                              label: 'Add to Service',
+                              icon: ListPlus,
+                              onClick: () =>
+                                void handleAddSlidesToService(
+                                  item.title,
+                                  item.category === 'song'
+                                    ? 'lyrics'
+                                    : item.category === 'scripture'
+                                      ? 'scripture'
+                                      : 'slide',
+                                  item.slides,
+                                ),
+                            },
+                            {
+                              id: 'remove',
+                              label: 'Remove',
+                              icon: Trash2,
+                              danger: true,
+                              onClick: () => void deleteLibraryItem(item.id),
+                            },
+                          ]}
+                        />
                       </div>
                     </div>
                   ))}
@@ -4561,6 +5210,7 @@ function SelahCueStudio() {
                 bible={bible}
                 segments={segments}
                 onOpenTranslationsModal={() => setBibleModalOpen(true)}
+                onPreviewScripture={handlePreviewScripture}
                 onProjectScripture={(slide, title, slides, slideIndex) => {
                   projectCatalogOrAdHoc(slide, title, undefined, slideIndex, 'scripture', slides);
                 }}
@@ -4689,11 +5339,35 @@ function SelahCueStudio() {
                 onNotify={setToast}
                 isDesktop={isDesktopRuntime}
                 monitors={desktopMonitors}
+                displayTopology={displayTopology}
+                displaySettings={displaySettings}
+                isProjectingAudience={isProjectingAudience}
+                isProjectingStage={isProjectingStage}
+                isAudienceFullscreen={isAudienceFullscreen}
+                isScanningDisplays={isScanningDisplays}
+                audioDevices={audioDevices}
+                wirelessStatus={wirelessStatus}
+                wirelessDeviceLabel={wirelessDeviceLabel}
+                displayError={displayError}
+                onDismissDisplayError={() => setDisplayError(null)}
+                onUpdateDisplaySettings={updateDisplaySettings}
                 onAutoPlaceDisplays={(target) => void handleAutoPlaceDisplays(target)}
+                onStopProjection={(target) => void handleStopProjection(target)}
+                onToggleAudienceFullscreen={() => void handleToggleAudienceFullscreen()}
                 onRefreshDisplays={() => void handleRefreshDisplays()}
+                onRefreshAudio={() => void refreshAudioDevices()}
+                onOpenWindowsDisplaySettings={() => void handleOpenWindowsDisplaySettings()}
+                onLaunchWindowsCast={() => void handleLaunchWindowsCast()}
+                onStartBrowserCast={() => void handleStartBrowserCast()}
+                onStopWirelessCast={handleStopWirelessCast}
                 onLinkLocalFolder={() => void handleLinkLocalFolder()}
                 localFoldersCount={localFoldersCount}
                 localAssetsCount={localAssetsCount}
+                backgroundMedia={backgroundMedia}
+                backgroundOverlayOpacity={backgroundOverlayOpacity}
+                onSetBackgroundMedia={handleSetBackgroundMedia}
+                onChangeBackgroundOpacity={setBackgroundOverlayOpacity}
+                onUploadBackgroundImage={(file) => void handleUploadBackgroundImage(file)}
               />
             </Suspense>
           )}
@@ -4717,6 +5391,33 @@ function SelahCueStudio() {
           isRunning={isRunning}
         />
       </div>
+
+      {/* Booth External Display Quick Drawer */}
+      <DisplayQuickDrawer
+        open={displayDrawerOpen}
+        onClose={() => setDisplayDrawerOpen(false)}
+        monitors={desktopMonitors}
+        topology={displayTopology}
+        settings={displaySettings}
+        isProjectingAudience={isProjectingAudience}
+        isProjectingStage={isProjectingStage}
+        isFullscreen={isAudienceFullscreen}
+        isServiceRunning={isRunning}
+        isScanning={isScanningDisplays}
+        lastError={displayError}
+        onUpdateSettings={updateDisplaySettings}
+        onRefreshDisplays={() => void handleRefreshDisplays()}
+        onStartProjection={(target) => void handleAutoPlaceDisplays(target)}
+        onStopProjection={(target) => void handleStopProjection(target)}
+        onToggleFullscreen={() => void handleToggleAudienceFullscreen()}
+        onPrevSlide={handlePrevSlide}
+        onNextSlide={handleNextSlide}
+        onTogglePause={() => setIsRunning((r) => !r)}
+        onOpenFullSettings={() => {
+          setSettingsTab('displays');
+          setView('settings');
+        }}
+      />
 
       {/* Lazy-Loaded Modals & Copilot Drawer */}
       {searchOpen && (
@@ -4832,6 +5533,8 @@ function SelahCueStudio() {
                 activeSlide?.mediaRef?.id === mediaPreviewTarget.meta.id &&
                 screenMode === 'live',
             )}
+            backgroundMediaId={backgroundMedia?.id ?? null}
+            onSetBackgroundMedia={handleSetBackgroundMedia}
             onNotify={(message) => setToast(message)}
           />
         </Suspense>

@@ -63,10 +63,14 @@ async fn gemini_generate_json(prompt: &str, response_schema: Option<Value>) -> R
                 .pointer("/candidates/0/content/parts/0/text")
                 .and_then(|v| v.as_str())
                 .unwrap_or("{}");
-            if let Ok(parsed) = serde_json::from_str::<Value>(text) {
+            let cleaned = strip_json_fence(text);
+            if let Ok(parsed) = serde_json::from_str::<Value>(cleaned) {
                 return Ok(parsed);
             }
-            return Ok(json!({ "text": text }));
+            return Err((
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "error": "AI returned an invalid JSON response. Please try again." })),
+            ));
         }
     }
 
@@ -127,77 +131,126 @@ pub async fn lyrics_search(Json(body): Json<LyricsSearchRequest>) -> Result<Json
     let q = body.query.unwrap_or_default();
     let trimmed = q.trim();
     if trimmed.is_empty() {
-        return Ok(Json(json!({ "results": [] })));
+        return Ok(Json(json!({
+            "lrclibMatches": [],
+            "webMatches": [],
+            "webSources": [],
+            "lrclibError": Value::Null,
+            "webError": Value::Null,
+        })));
     }
 
     let client = http_client();
     let url = format!("https://lrclib.net/api/search?q={}", url_encode(trimmed));
-    if let Ok(resp) = client
+    let mut lrclib_matches = Vec::new();
+    let mut lrclib_error: Value = Value::Null;
+
+    match client
         .get(&url)
+        .header("Accept", "application/json")
         .header("User-Agent", "SelahCue/1.0")
         .send()
         .await
     {
-        if resp.status().is_success() {
+        Ok(resp) if resp.status().is_success() => {
             if let Ok(items) = resp.json::<Vec<Value>>().await {
-                let mut results = Vec::new();
-                for item in items.into_iter().take(6) {
-                    let plain = item.get("plainLyrics").and_then(|v| v.as_str()).unwrap_or("");
-                    if plain.trim().is_empty() {
+                for (idx, item) in items.into_iter().enumerate() {
+                    if item.get("instrumental").and_then(|v| v.as_bool()) == Some(true) {
                         continue;
                     }
-                    let title = item.get("trackName").and_then(|v| v.as_str()).unwrap_or(trimmed);
-                    let artist = item.get("artistName").and_then(|v| v.as_str()).unwrap_or("Worship Song");
-                    let stanzas: Vec<Value> = plain
-                        .split("\n\n")
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .enumerate()
-                        .map(|(i, stanza)| {
-                            json!({
-                                "id": format!("lrc-{i}"),
-                                "label": format!("Stanza {}", i + 1),
-                                "heading": title,
-                                "body": stanza,
-                                "footer": artist,
-                            })
-                        })
-                        .collect();
-                    if !stanzas.is_empty() {
-                        results.push(json!({
-                            "title": title,
-                            "artist": artist,
-                            "source": "LRCLIB",
-                            "slides": stanzas,
-                        }));
+                    let title = item
+                        .get("trackName")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let artist = item
+                        .get("artistName")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let album = item
+                        .get("albumName")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let plain = item
+                        .get("plainLyrics")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let synced = item
+                        .get("syncedLyrics")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let lyrics = if !plain.is_empty() { plain } else { synced };
+                    if title.is_empty() || lyrics.is_empty() {
+                        continue;
                     }
-                }
-                if !results.is_empty() {
-                    return Ok(Json(json!({ "results": results })));
+                    let id_num = item
+                        .get("id")
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or((idx + 1) as i64);
+                    lrclib_matches.push(json!({
+                        "id": format!("lrclib-{id_num}"),
+                        "title": title,
+                        "artist": artist,
+                        "album": album,
+                        "lyrics": lyrics,
+                        "source": "lrclib",
+                        "sourceUrl": format!("https://lrclib.net/api/get/{id_num}"),
+                    }));
+                    if lrclib_matches.len() >= 6 {
+                        break;
+                    }
                 }
             }
         }
+        Ok(resp) => {
+            lrclib_error = json!(format!("Lyrics database returned HTTP {}.", resp.status().as_u16()));
+        }
+        Err(_) => {
+            lrclib_error = json!("Unable to reach the free lyrics database right now.");
+        }
     }
 
-    Ok(Json(json!({ "results": [] })))
+    Ok(Json(json!({
+        "lrclibMatches": lrclib_matches,
+        "webMatches": [],
+        "webSources": [],
+        "lrclibError": lrclib_error,
+        "webError": Value::Null,
+    })))
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PacingRequest {
     service_title: Option<String>,
+    remaining_segments: Option<Value>,
     segments: Option<Value>,
+    variance_sec: Option<i64>,
     actual_variance_sec: Option<i64>,
     target_end_time: Option<String>,
 }
 
 pub async fn ai_pacing(Json(body): Json<PacingRequest>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let variance = body.variance_sec.or(body.actual_variance_sec).unwrap_or(0);
+    let segs = body
+        .remaining_segments
+        .or(body.segments)
+        .unwrap_or_else(|| json!([]));
     let prompt = format!(
-        "Analyze church service pacing for \"{}\" (target end {}, variance {}s). Segments: {}. Return JSON with summary, statusLabel, and adjustments array.",
+        "Analyze church service pacing for \"{}\" (target end {}, variance {}s). Remaining Segments: {}. Return JSON with summary, statusLabel, and adjustments array (each item: segmentId, segmentTitle, currentDurationSec, recommendedDurationSec >= 60, rationale).",
         body.service_title.unwrap_or_else(|| "Service".into()),
         body.target_end_time.unwrap_or_else(|| "11:15 AM".into()),
-        body.actual_variance_sec.unwrap_or(0),
-        body.segments.unwrap_or(json!([]))
+        variance,
+        segs
     );
     let parsed = gemini_generate_json(&prompt, None).await?;
     Ok(Json(parsed))
@@ -206,6 +259,8 @@ pub async fn ai_pacing(Json(body): Json<PacingRequest>) -> Result<Json<Value>, (
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GenerateSlidesRequest {
+    prompt: Option<String>,
+    mode: Option<String>,
     topic: Option<String>,
     segment_type: Option<String>,
     notes: Option<String>,
@@ -214,10 +269,24 @@ pub struct GenerateSlidesRequest {
 pub async fn ai_generate_slides(
     Json(body): Json<GenerateSlidesRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let req_prompt = body
+        .prompt
+        .or(body.topic)
+        .unwrap_or_default();
+    if req_prompt.trim().is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Prompt is required." })),
+        ));
+    }
+    let req_mode = body
+        .mode
+        .or(body.segment_type)
+        .unwrap_or_else(|| "slide".into());
     let prompt = format!(
-        "Create projection slides for a church service segment. Topic: \"{}\". Type: \"{}\". Notes: \"{}\". Return JSON: {{\"title\":\"...\",\"subtitle\":\"...\",\"type\":\"scripture|lyrics|slide|sermon|announcement\",\"slides\":[{{\"id\":\"s1\",\"label\":\"Slide 1\",\"heading\":\"...\",\"body\":\"...\",\"footer\":\"...\"}}]}}",
-        body.topic.unwrap_or_default(),
-        body.segment_type.unwrap_or_else(|| "slide".into()),
+        "Create projection slides for a church service segment. Mode: \"{}\". Request: \"{}\". Notes: \"{}\". Return JSON: {{\"title\":\"...\",\"subtitle\":\"...\",\"type\":\"scripture|lyrics|slide|sermon|announcement\",\"slides\":[{{\"id\":\"s1\",\"label\":\"Slide 1\",\"heading\":\"...\",\"body\":\"...\",\"footer\":\"...\"}}]}}",
+        req_mode,
+        req_prompt,
         body.notes.unwrap_or_default()
     );
     let parsed = gemini_generate_json(&prompt, None).await?;
@@ -276,6 +345,20 @@ pub async fn ai_chat(Json(body): Json<ChatRequest>) -> Result<Json<Value>, (Stat
         .to_string();
 
     Ok(Json(json!({ "reply": reply })))
+}
+
+fn strip_json_fence(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("```") {
+        let rest = rest
+            .strip_prefix("json")
+            .or_else(|| rest.strip_prefix("JSON"))
+            .unwrap_or(rest);
+        if let Some(inner) = rest.trim_start().strip_suffix("```") {
+            return inner.trim();
+        }
+    }
+    trimmed
 }
 
 fn url_encode(input: &str) -> String {

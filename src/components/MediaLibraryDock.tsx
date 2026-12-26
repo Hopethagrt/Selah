@@ -8,6 +8,7 @@ import {
   FolderPlus,
   HardDrive,
   Image as ImageIcon,
+  ImagePlus,
   Layers,
   ListPlus,
   Maximize2,
@@ -20,7 +21,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { LibraryItem, SegmentType, SlideItem, StoredMediaMeta } from '../types';
+import type { LibraryItem, MediaSlideRef, SegmentType, SlideItem, StoredMediaMeta } from '../types';
 import {
   createSlideForMedia,
   createSlidesForPdf,
@@ -95,6 +96,8 @@ interface MediaLibraryDockProps {
   onQueueSlides: (title: string, type: SegmentType, slides: SlideItem[]) => void;
   onPreview: (target: UnifiedPreviewTarget) => void;
   onOpenFullLibrary: () => void;
+  backgroundMediaId?: string | null;
+  onSetBackgroundMedia?: (mediaRef: MediaSlideRef | null) => void;
   onNotify?: (message: string, tone?: 'info' | 'error') => void;
 }
 
@@ -108,6 +111,8 @@ export function MediaLibraryDock({
   onQueueSlides,
   onPreview,
   onOpenFullLibrary,
+  backgroundMediaId,
+  onSetBackgroundMedia,
   onNotify,
 }: MediaLibraryDockProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -463,9 +468,8 @@ export function MediaLibraryDock({
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
-      className="@container glow-outline-card scroll-mt-4 h-full rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#121216]/90 backdrop-blur-xl overflow-hidden flex flex-col relative min-w-0 min-h-0"
+      className="@container scroll-mt-4 h-full rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#121216]/90 backdrop-blur-xl overflow-hidden flex flex-col relative min-w-0 min-h-0"
     >
-      <div className="glow-outline-border" aria-hidden="true" />
 
       <input
         ref={fileInputRef}
@@ -771,6 +775,42 @@ export function MediaLibraryDock({
                         >
                           <Eye className="w-3 h-3" />
                         </button>
+                        {onSetBackgroundMedia &&
+                          ((entry.source === 'media' && entry.meta.kind === 'image') ||
+                            (entry.source === 'local' && entry.asset.kind === 'image')) && (() => {
+                            const ref: MediaSlideRef =
+                              entry.source === 'media'
+                                ? {
+                                    id: entry.meta.id,
+                                    kind: 'image',
+                                    mimeType: entry.meta.mimeType,
+                                    name: entry.meta.name,
+                                  }
+                                : {
+                                    id: entry.asset.id,
+                                    kind: 'image',
+                                    mimeType: entry.asset.mimeType,
+                                    name: entry.asset.name,
+                                    streamUrl: entry.asset.streamUrl,
+                                  };
+                            const isActiveBg = backgroundMediaId === ref.id;
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => onSetBackgroundMedia(isActiveBg ? null : ref)}
+                                title={isActiveBg ? 'Clear text slide background' : 'Use as background for text slides'}
+                                aria-label={isActiveBg ? 'Clear text slide background' : 'Use as background for text slides'}
+                                aria-pressed={isActiveBg}
+                                className={`p-1.5 rounded-md border transition-colors ${
+                                  isActiveBg
+                                    ? 'border-[#4D7C0F] dark:border-[#B5E635] bg-[#ECFCCB] dark:bg-[#B5E635]/15 text-[#3F6212] dark:text-[#B5E635]'
+                                    : 'border-[#E6E6EB] dark:border-[#2E2E38] bg-white dark:bg-[#1B1B22] text-[#111114] dark:text-[#F4F4F6] hover:bg-[#EFEFF4] dark:hover:bg-[#24242E]'
+                                }`}
+                              >
+                                <ImagePlus className="w-3 h-3" />
+                              </button>
+                            );
+                          })()}
                       </div>
 
                       {entry.source === 'media' && (

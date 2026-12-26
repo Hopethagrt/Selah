@@ -7,6 +7,7 @@ import {
   FileText,
   Film,
   Image as ImageIcon,
+  ImagePlus,
   Layers,
   ListPlus,
   Music2,
@@ -23,6 +24,7 @@ import {
 import type {
   LibraryItem,
   MediaPlaybackSync,
+  MediaSlideRef,
   SegmentType,
   SlideItem,
   StoredMediaMeta,
@@ -59,7 +61,27 @@ interface MediaPreviewModalProps {
   onQueueSlides: (title: string, type: SegmentType, slides: SlideItem[]) => void;
   onMediaSyncChange?: (sync: MediaPlaybackSync) => void;
   isMediaLive?: boolean;
+  backgroundMediaId?: string | null;
+  onSetBackgroundMedia?: (mediaRef: MediaSlideRef | null) => void;
   onNotify?: (message: string, tone?: 'info' | 'error') => void;
+}
+
+function buildPdfSlides(
+  target: UnifiedPreviewTarget,
+  liveMeta: StoredMediaMeta,
+  totalPages: number,
+): SlideItem[] {
+  const total = Math.max(1, totalPages);
+  if (target.source === 'local-asset') {
+    const baseSlide = createSlideForLocalFolderAsset(target.asset);
+    return Array.from({ length: total }, (_, idx) => ({
+      ...baseSlide,
+      id: `${baseSlide.id}-p${idx + 1}`,
+      label: `Page ${idx + 1}`,
+      mediaRef: baseSlide.mediaRef ? { ...baseSlide.mediaRef, pdfPage: idx + 1 } : undefined,
+    }));
+  }
+  return createSlidesForPdf(liveMeta, total);
 }
 
 export function MediaPreviewModal({
@@ -69,6 +91,8 @@ export function MediaPreviewModal({
   onQueueSlides,
   onMediaSyncChange,
   isMediaLive = false,
+  backgroundMediaId,
+  onSetBackgroundMedia,
   onNotify,
 }: MediaPreviewModalProps) {
   const [blob, setBlob] = useState<Blob | null>(null);
@@ -223,7 +247,7 @@ export function MediaPreviewModal({
             const next = Math.min(pdfTotalPages, p + 1);
             setPageInput(String(next));
             if (isMediaLive) {
-              const slides = createSlidesForPdf(liveMeta, pdfTotalPages);
+              const slides = buildPdfSlides(target, liveMeta, pdfTotalPages);
               onProjectSlides(slides[next - 1], liveMeta.name, 'slide', slides, next - 1);
             }
             return next;
@@ -233,7 +257,7 @@ export function MediaPreviewModal({
             const next = Math.max(1, p - 1);
             setPageInput(String(next));
             if (isMediaLive) {
-              const slides = createSlidesForPdf(liveMeta, pdfTotalPages);
+              const slides = buildPdfSlides(target, liveMeta, pdfTotalPages);
               onProjectSlides(slides[next - 1], liveMeta.name, 'slide', slides, next - 1);
             }
             return next;
@@ -301,7 +325,7 @@ export function MediaPreviewModal({
     setPdfPage(clamped);
     setPageInput(String(clamped));
     if (isMediaLive) {
-      const slides = createSlidesForPdf(liveMeta, pdfTotalPages);
+      const slides = buildPdfSlides(target, liveMeta, pdfTotalPages);
       onProjectSlides(slides[clamped - 1], liveMeta.name, 'slide', slides, clamped - 1);
     }
   };
@@ -369,13 +393,8 @@ export function MediaPreviewModal({
   const handleProjectPrimary = () => {
     if (target.source === 'local-asset') {
       const baseSlide = createSlideForLocalFolderAsset(target.asset);
-      if (target.asset.kind === 'pdf') {
-        const slides: SlideItem[] = Array.from({ length: Math.max(1, pdfTotalPages) }, (_, idx) => ({
-          ...baseSlide,
-          id: `${baseSlide.id}-p${idx + 1}`,
-          label: `Page ${idx + 1}`,
-          mediaRef: baseSlide.mediaRef ? { ...baseSlide.mediaRef, pdfPage: idx + 1 } : undefined,
-        }));
+      if (target.asset.kind === 'pdf' && liveMeta) {
+        const slides = buildPdfSlides(target, liveMeta, pdfTotalPages);
         onProjectSlides(slides[pdfPage - 1], target.asset.name, 'slide', slides, pdfPage - 1);
       } else {
         onProjectSlides(baseSlide, target.asset.name, 'slide', [baseSlide], 0);
@@ -396,7 +415,7 @@ export function MediaPreviewModal({
 
     if (target.source === 'media' && liveMeta) {
       if (liveMeta.kind === 'pdf') {
-        const slides = createSlidesForPdf(liveMeta, pdfTotalPages);
+        const slides = buildPdfSlides(target, liveMeta, pdfTotalPages);
         onProjectSlides(slides[pdfPage - 1], liveMeta.name, 'slide', slides, pdfPage - 1);
       } else {
         const slide = createSlideForMedia(liveMeta);
@@ -430,16 +449,10 @@ export function MediaPreviewModal({
 
   const handleQueuePrimary = () => {
     if (target.source === 'local-asset') {
-      const baseSlide = createSlideForLocalFolderAsset(target.asset);
       const slides: SlideItem[] =
-        target.asset.kind === 'pdf'
-          ? Array.from({ length: Math.max(1, pdfTotalPages) }, (_, idx) => ({
-              ...baseSlide,
-              id: `${baseSlide.id}-p${idx + 1}`,
-              label: `Page ${idx + 1}`,
-              mediaRef: baseSlide.mediaRef ? { ...baseSlide.mediaRef, pdfPage: idx + 1 } : undefined,
-            }))
-          : [baseSlide];
+        target.asset.kind === 'pdf' && liveMeta
+          ? buildPdfSlides(target, liveMeta, pdfTotalPages)
+          : [createSlideForLocalFolderAsset(target.asset)];
       onQueueSlides(target.asset.name, 'slide', slides);
       onNotify?.(`Queued "${target.asset.name}" in Run of Show.`);
       return;
@@ -447,7 +460,7 @@ export function MediaPreviewModal({
     if (target.source === 'media' && liveMeta) {
       const slides =
         liveMeta.kind === 'pdf'
-          ? createSlidesForPdf(liveMeta, pdfTotalPages)
+          ? buildPdfSlides(target, liveMeta, pdfTotalPages)
           : [createSlideForMedia(liveMeta)];
       onQueueSlides(liveMeta.name, 'slide', slides);
       onNotify?.(`Queued "${liveMeta.name}" in Run of Show.`);
@@ -702,7 +715,7 @@ export function MediaPreviewModal({
                       pageNumber={pdfPage}
                       onPageCount={(count) => {
                         setPdfTotalPages(count);
-                        if (count !== liveMeta.pageCount) {
+                        if (target.source === 'media' && count !== liveMeta.pageCount) {
                           void updateMediaMetaPatch(liveMeta.id, { pageCount: count });
                         }
                       }}
@@ -840,34 +853,75 @@ export function MediaPreviewModal({
               <button
                 type="button"
                 onClick={handleDownload}
-                className="px-3 py-1.5 rounded-lg border border-[#E6E6EB] dark:border-[#242429] text-xs font-medium text-[#111114] dark:text-[#F4F4F6] hover:bg-[#F7F7FA] dark:hover:bg-[#1C1C21] inline-flex items-center gap-1.5 whitespace-nowrap"
+                title="Download copy"
+                aria-label="Download copy"
+                className="p-2 rounded-lg border border-[#E6E6EB] dark:border-[#242429] text-[#111114] dark:text-[#F4F4F6] hover:bg-[#F7F7FA] dark:hover:bg-[#1C1C21] inline-flex items-center justify-center shrink-0"
               >
                 <Download className="w-3.5 h-3.5" />
-                Download
               </button>
             )}
+            {onSetBackgroundMedia &&
+              liveMeta?.kind === 'image' &&
+              (target.source === 'media' || target.source === 'local-asset') && (() => {
+                const bgRef: MediaSlideRef = {
+                  id: liveMeta.id,
+                  kind: 'image',
+                  mimeType: liveMeta.mimeType,
+                  name: liveMeta.name,
+                  ...(target.source === 'local-asset'
+                    ? { streamUrl: target.asset.streamUrl }
+                    : {}),
+                };
+                const isActiveBg = backgroundMediaId === bgRef.id;
+                return (
+                  <button
+                    type="button"
+                    aria-pressed={isActiveBg}
+                    onClick={() => onSetBackgroundMedia(isActiveBg ? null : bgRef)}
+                    title={isActiveBg ? 'Remove background image' : 'Use as background for text slides'}
+                    aria-label={isActiveBg ? 'Remove background image' : 'Use as background for text slides'}
+                    className={`p-2 rounded-lg border inline-flex items-center justify-center shrink-0 transition-colors ${
+                      isActiveBg
+                        ? 'border-[#4D7C0F]/40 dark:border-[#B5E635]/40 bg-[#ECFCCB] dark:bg-[#B5E635]/15 text-[#3F6212] dark:text-[#B5E635]'
+                        : 'border-[#E6E6EB] dark:border-[#242429] text-[#111114] dark:text-[#F4F4F6] hover:bg-[#F7F7FA] dark:hover:bg-[#1C1C21]'
+                    }`}
+                  >
+                    <ImagePlus className="w-3.5 h-3.5" />
+                  </button>
+                );
+              })()}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
               onClick={handleQueuePrimary}
-              className="px-3.5 py-1.5 rounded-lg border border-[#E6E6EB] dark:border-[#242429] text-xs font-medium text-[#111114] dark:text-[#F4F4F6] hover:bg-[#F7F7FA] dark:hover:bg-[#1C1C21] inline-flex items-center gap-1.5 whitespace-nowrap"
+              title={
+                (target.source === 'media' || target.source === 'local-asset') &&
+                liveMeta?.kind === 'pdf'
+                  ? `Queue all ${pdfTotalPages} pages`
+                  : 'Add to service queue'
+              }
+              aria-label={
+                (target.source === 'media' || target.source === 'local-asset') &&
+                liveMeta?.kind === 'pdf'
+                  ? `Queue all ${pdfTotalPages} pages`
+                  : 'Add to service queue'
+              }
+              className="p-2 rounded-lg border border-[#E6E6EB] dark:border-[#242429] text-[#111114] dark:text-[#F4F4F6] hover:bg-[#F7F7FA] dark:hover:bg-[#1C1C21] inline-flex items-center justify-center shrink-0"
             >
               <ListPlus className="w-3.5 h-3.5" />
-              {target.source === 'media' && liveMeta?.kind === 'pdf'
-                ? `Queue All ${pdfTotalPages} Pages`
-                : 'Queue'}
             </button>
             <button
               type="button"
               onClick={handleProjectPrimary}
-              className="px-4 py-1.5 rounded-lg bg-[#141417] dark:bg-[#B5E635] text-white dark:text-[#0B0B0D] text-xs font-semibold hover:opacity-90 inline-flex items-center gap-1.5 whitespace-nowrap"
+              className="px-3.5 py-1.5 rounded-lg bg-[#141417] dark:bg-[#B5E635] text-white dark:text-[#0B0B0D] text-xs font-semibold hover:opacity-90 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <Radio className="w-3.5 h-3.5" />
-              {target.source === 'media' && liveMeta?.kind === 'pdf'
-                ? `Project Page ${pdfPage}`
-                : 'Project Live'}
+              {(target.source === 'media' || target.source === 'local-asset') &&
+              liveMeta?.kind === 'pdf'
+                ? `Page ${pdfPage}`
+                : 'Project'}
             </button>
           </div>
         </div>

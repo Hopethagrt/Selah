@@ -20,6 +20,7 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
+import { CompactActionMenu } from './CompactActionMenu';
 import { SplitPane } from './ResizablePanels';
 import type {
   RemoteDeviceKind,
@@ -195,8 +196,7 @@ export function MobileControlView({
   return (
     <div className="space-y-4">
       {/* Header Status Strip */}
-      <section className="glow-outline-card rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#121216]/90 backdrop-blur-xl px-4 sm:px-5 py-4 flex flex-wrap items-center justify-between gap-4 overflow-hidden">
-        <div className="glow-outline-border" aria-hidden="true" />
+      <section className="rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#121216]/90 backdrop-blur-xl px-4 sm:px-5 py-4 flex flex-wrap items-center justify-between gap-4 overflow-hidden">
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2.5">
             <h1 className="text-base font-semibold text-[#111114] dark:text-white">
@@ -216,24 +216,26 @@ export function MobileControlView({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
+        <div className="flex items-center gap-1.5 shrink-0">
           <a
             href={qrConnectUrl || '/remote'}
             target="_blank"
             rel="noopener noreferrer"
-            className="px-3.5 py-2 rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-[#F7F7FA] dark:bg-[#18181C] text-xs font-medium text-[#111114] dark:text-[#F4F4F6] hover:bg-[#EFEFF4] dark:hover:bg-[#1F1F24] inline-flex items-center gap-1.5 whitespace-nowrap max-w-full min-w-0"
+            title="Open Mobile View"
+            aria-label="Open Mobile View"
+            className="p-2 rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-[#F7F7FA] dark:bg-[#18181C] text-[#111114] dark:text-[#F4F4F6] hover:bg-[#EFEFF4] dark:hover:bg-[#1F1F24] inline-flex items-center justify-center shrink-0"
           >
             <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">Open Mobile View</span>
           </a>
           <button
             type="button"
             disabled={busyAction !== null}
             onClick={() => void runAction('rotate', onRotateQr)}
-            className="px-3.5 py-2 rounded-lg bg-[#141417] dark:bg-[#B5E635] text-white dark:text-[#0B0B0D] text-xs font-semibold hover:opacity-90 disabled:opacity-50 inline-flex items-center gap-1.5 whitespace-nowrap max-w-full min-w-0"
+            title="Generate new QR code and pairing PIN"
+            aria-label="Generate new QR code and pairing PIN"
+            className="p-2 rounded-lg bg-[#141417] dark:bg-[#B5E635] text-white dark:text-[#0B0B0D] hover:opacity-90 disabled:opacity-50 inline-flex items-center justify-center shrink-0"
           >
             <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${busyAction === 'rotate' ? 'animate-spin' : ''}`} />
-            <span className="truncate">New QR & Code</span>
           </button>
         </div>
       </section>
@@ -254,8 +256,7 @@ export function MobileControlView({
         collapseBelow="md"
         className="items-stretch min-h-[520px]"
         first={
-          <section className="@container glow-outline-card h-full rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#121216]/90 backdrop-blur-xl p-4 @[340px]:p-5 flex flex-col gap-5 overflow-hidden">
-            <div className="glow-outline-border" aria-hidden="true" />
+          <section className="@container h-full rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#121216]/90 backdrop-blur-xl p-4 @[340px]:p-5 flex flex-col gap-5 overflow-hidden">
 
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
@@ -324,9 +325,11 @@ export function MobileControlView({
                 <button
                   type="button"
                   onClick={() => void onRefreshNetwork()}
-                  className="text-xs font-medium text-[#4D7C0F] dark:text-[#B5E635] hover:underline"
+                  title="Refresh LAN IP addresses"
+                  aria-label="Refresh LAN IP addresses"
+                  className="p-1.5 rounded-md text-[#4D7C0F] dark:text-[#B5E635] hover:bg-[#F7F7FA] dark:hover:bg-[#1C1C22] inline-flex items-center justify-center shrink-0"
                 >
-                  Refresh IPs
+                  <RefreshCw className="w-3.5 h-3.5" />
                 </button>
               </div>
 
@@ -354,18 +357,14 @@ export function MobileControlView({
                 <button
                   type="button"
                   onClick={() => void copyText(qrConnectUrl || manualBaseUrl, 'url')}
-                  className="px-3 py-2 rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-white dark:bg-[#16161A] text-xs font-medium text-[#111114] dark:text-[#F4F4F6] hover:bg-[#EFEFF4] dark:hover:bg-[#1C1C21] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  title={copiedField === 'url' ? 'Link copied' : 'Copy mobile remote link'}
+                  aria-label={copiedField === 'url' ? 'Link copied' : 'Copy mobile remote link'}
+                  className="p-2 rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-white dark:bg-[#16161A] text-[#111114] dark:text-[#F4F4F6] hover:bg-[#EFEFF4] dark:hover:bg-[#1C1C21] inline-flex items-center justify-center shrink-0"
                 >
                   {copiedField === 'url' ? (
-                    <>
-                      <Check className="w-3.5 h-3.5 text-[#4D7C0F] dark:text-[#B5E635]" />
-                      Copied
-                    </>
+                    <Check className="w-3.5 h-3.5 text-[#4D7C0F] dark:text-[#B5E635]" />
                   ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5" />
-                      Copy Link
-                    </>
+                    <Copy className="w-3.5 h-3.5" />
                   )}
                 </button>
               </div>
@@ -379,8 +378,7 @@ export function MobileControlView({
           <div className="@container h-full min-w-0 flex flex-col gap-4 overflow-hidden">
             {/* Pending Connection Requests */}
             {pendingDevices.length > 0 && (
-              <section className="glow-outline-card rounded-xl border border-[#4D7C0F]/40 dark:border-[#B5E635]/40 bg-[#ECFCCB]/50 dark:bg-[#181C11]/90 backdrop-blur-xl p-5 space-y-3">
-                <div className="glow-outline-border" aria-hidden="true" />
+              <section className="rounded-xl border border-[#4D7C0F]/40 dark:border-[#B5E635]/40 bg-[#ECFCCB]/50 dark:bg-[#181C11]/90 backdrop-blur-xl p-5 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <ShieldAlert className="w-4 h-4 text-[#4D7C0F] dark:text-[#B5E635]" />
@@ -413,33 +411,41 @@ export function MobileControlView({
                         </div>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
                           disabled={busyAction !== null}
+                          title={`Approve ${dev.name} (Full access)`}
+                          aria-label={`Approve ${dev.name} with full access`}
                           onClick={() => void runAction(`approve-full-${dev.id}`, () => onApproveDevice(dev.id, 'full'))}
-                          className="px-3 py-1.5 rounded-lg bg-[#141417] dark:bg-[#B5E635] text-white dark:text-[#0B0B0D] text-xs font-semibold hover:opacity-90 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                          className="p-2 rounded-lg bg-[#141417] dark:bg-[#B5E635] text-white dark:text-[#0B0B0D] hover:opacity-90 disabled:opacity-40 inline-flex items-center justify-center shrink-0"
                         >
                           <UserCheck className="w-3.5 h-3.5" />
-                          Approve Full
                         </button>
-                        <button
-                          type="button"
-                          disabled={busyAction !== null}
-                          onClick={() => void runAction(`approve-lim-${dev.id}`, () => onApproveDevice(dev.id, 'limited'))}
-                          className="px-3 py-1.5 rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-white dark:bg-[#16161A] text-xs font-medium text-[#111114] dark:text-[#F4F4F6] hover:bg-[#EFEFF4] dark:hover:bg-[#1C1C21] whitespace-nowrap shrink-0"
-                        >
-                          Approve Limited
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busyAction !== null}
-                          onClick={() => void runAction(`reject-${dev.id}`, () => onRejectDevice(dev.id))}
-                          className="px-3 py-1.5 rounded-lg border border-rose-500/30 bg-white dark:bg-[#16161A] text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
-                        >
-                          <UserX className="w-3.5 h-3.5" />
-                          Reject
-                        </button>
+                        <CompactActionMenu
+                          label={`More approval options for ${dev.name}`}
+                          items={[
+                            {
+                              id: 'approve-limited',
+                              label: 'Approve Limited',
+                              icon: Shield,
+                              disabled: busyAction !== null,
+                              onClick: () =>
+                                void runAction(`approve-lim-${dev.id}`, () =>
+                                  onApproveDevice(dev.id, 'limited'),
+                                ),
+                            },
+                            {
+                              id: 'reject',
+                              label: 'Reject',
+                              icon: UserX,
+                              danger: true,
+                              disabled: busyAction !== null,
+                              onClick: () =>
+                                void runAction(`reject-${dev.id}`, () => onRejectDevice(dev.id)),
+                            },
+                          ]}
+                        />
                       </div>
                     </div>
                   ))}
@@ -448,8 +454,7 @@ export function MobileControlView({
             )}
 
             {/* Security & Permission Controls */}
-            <section className="glow-outline-card rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#121216]/90 backdrop-blur-xl p-4 @[420px]:p-5 space-y-4 overflow-hidden">
-              <div className="glow-outline-border" aria-hidden="true" />
+            <section className="rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#121216]/90 backdrop-blur-xl p-4 @[420px]:p-5 space-y-4 overflow-hidden">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2 min-w-0">
                   <ShieldCheck className="w-4 h-4 text-[#4D7C0F] dark:text-[#B5E635] shrink-0" />
@@ -467,10 +472,11 @@ export function MobileControlView({
                   type="button"
                   disabled={busyAction !== null || (approvedDevices.length === 0 && pendingDevices.length === 0)}
                   onClick={() => void runAction('revoke-all', onRevokeAll)}
-                  className="px-3 py-1.5 rounded-lg border border-rose-500/30 bg-rose-500/8 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-500/15 disabled:opacity-40 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  title="Revoke All Sessions"
+                  aria-label="Revoke All Sessions"
+                  className="p-2 rounded-lg border border-rose-500/30 bg-rose-500/8 text-rose-600 dark:text-rose-400 hover:bg-rose-500/15 disabled:opacity-40 inline-flex items-center justify-center shrink-0"
                 >
                   <Lock className="w-3.5 h-3.5" />
-                  Revoke All Sessions
                 </button>
               </div>
 
@@ -549,8 +555,7 @@ export function MobileControlView({
             </section>
 
             {/* Connected Devices Registry */}
-            <section className="glow-outline-card flex-1 rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#121216]/90 backdrop-blur-xl overflow-hidden flex flex-col">
-              <div className="glow-outline-border" aria-hidden="true" />
+            <section className="flex-1 rounded-xl border border-[#E6E6EB] dark:border-white/[0.08] bg-white/90 dark:bg-[#121216]/90 backdrop-blur-xl overflow-hidden flex flex-col">
               <div className="px-5 py-3.5 border-b border-[#E6E6EB] dark:border-[#1F1F24] flex flex-wrap items-center justify-between gap-2 shrink-0">
                 <div>
                   <h2 className="text-sm font-semibold text-[#111114] dark:text-white">
@@ -622,40 +627,21 @@ export function MobileControlView({
                         </div>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-2 shrink-0 max-w-full">
-                        <div className="inline-flex items-center p-0.5 rounded-lg bg-[#F5F5F7] dark:bg-[#0F0F12] border border-[#E6E6EB] dark:border-[#242429]">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void runAction(`perm-full-${dev.id}`, () =>
-                                onSetDevicePermission(dev.id, 'full'),
-                              )
-                            }
-                            className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                              dev.permission === 'full'
-                                ? 'bg-[#141417] dark:bg-[#B5E635] text-white dark:text-[#0B0B0D]'
-                                : 'text-[#6B6B76] dark:text-[#8B8B94]'
-                            }`}
-                          >
-                            <Shield className="w-3 h-3 inline mr-1" />
-                            Full
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void runAction(`perm-lim-${dev.id}`, () =>
-                                onSetDevicePermission(dev.id, 'limited'),
-                              )
-                            }
-                            className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                              dev.permission === 'limited'
-                                ? 'bg-[#141417] dark:bg-[#B5E635] text-white dark:text-[#0B0B0D]'
-                                : 'text-[#6B6B76] dark:text-[#8B8B94]'
-                            }`}
-                          >
-                            Limited
-                          </button>
-                        </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <select
+                          aria-label={`Permission level for ${dev.name}`}
+                          value={dev.permission}
+                          onChange={(e) => {
+                            const nextPerm = e.target.value as RemotePermissionMode;
+                            void runAction(`perm-${nextPerm}-${dev.id}`, () =>
+                              onSetDevicePermission(dev.id, nextPerm),
+                            );
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg border border-[#E6E6EB] dark:border-[#242429] bg-[#F5F5F7] dark:bg-[#0F0F12] text-xs font-medium text-[#111114] dark:text-[#F4F4F6] focus:outline-none"
+                        >
+                          <option value="full">Full Access</option>
+                          <option value="limited">Limited</option>
+                        </select>
 
                         <button
                           type="button"
@@ -663,11 +649,11 @@ export function MobileControlView({
                           onClick={() =>
                             void runAction(`disconnect-${dev.id}`, () => onDisconnectDevice(dev.id))
                           }
+                          title={`Disconnect ${dev.name}`}
                           aria-label={`Disconnect ${dev.name}`}
-                          className="px-2.5 py-1.5 rounded-lg border border-rose-500/30 text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                          className="p-1.5 rounded-lg border border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 inline-flex items-center justify-center shrink-0"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
-                          Disconnect
                         </button>
                       </div>
                     </div>
