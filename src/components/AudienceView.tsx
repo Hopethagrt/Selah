@@ -6,6 +6,7 @@ import {
   subscribeProjectionUpdates,
 } from '../utils/projectionChannel';
 import { MediaProjectionSurface } from './MediaProjectionSurface';
+import { APP_VERSION } from '../version';
 
 export function AudienceView() {
   const [payload, setPayload] = useState<ActiveProjectionPayload | null>(null);
@@ -137,7 +138,7 @@ export function AudienceView() {
         }`}
       >
         <span className="text-xs font-medium tracking-wide text-[#8E8E98]">
-          SelahCue Audience Output
+          SelahCue Audience Output · v{APP_VERSION}
         </span>
         <button
           type="button"

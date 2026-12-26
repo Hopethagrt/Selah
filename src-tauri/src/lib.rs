@@ -41,11 +41,17 @@ fn open_or_place_display_window(
     monitor: Option<&DesktopMonitorInfo>,
     fullscreen: bool,
 ) -> Result<(), String> {
-    // Always load projection windows from the bundled app (tauri://localhost on Windows),
-    // never from the local HTTP server URL. This keeps every window on one origin so
-    // BroadcastChannel / localStorage projection sync works, Tauri commands stay allowed,
-    // and an audience window can never land on a dead URL and show a blank white page.
-    let app_route = route.trim_start_matches('/');
+    // Always load projection windows from the bundled app (http://tauri.localhost on Windows),
+    // never from the local HTTP server URL. Load index.html directly (which always exists
+    // in the bundle) and inject the window role before page scripts run, so the projection
+    // view does not depend on URL route fallback. This keeps every window on one origin so
+    // BroadcastChannel / localStorage projection sync works and Tauri commands stay allowed.
+    let _ = route;
+    let is_stage = label == "stage";
+    let init_script = format!(
+        "window.__SELAHCUE_WINDOW_ROLE__ = '{}';",
+        if is_stage { "stage" } else { "audience" }
+    );
 
     if let Some(existing) = app.get_webview_window(label) {
         if let Some(mon) = monitor {
@@ -64,8 +70,9 @@ fn open_or_place_display_window(
         return Ok(());
     }
 
-    let mut builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(app_route.into()))
+    let mut builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
         .title(title)
+        .initialization_script(init_script)
         .resizable(true);
 
     if let Some(mon) = monitor {
@@ -157,7 +164,7 @@ fn open_projection_displays(
             open_or_place_display_window(
                 &app,
                 "audience",
-                "SelahCue — Audience Display",
+                &format!("SelahCue — Audience Display (v{})", env!("CARGO_PKG_VERSION")),
                 "/audience",
                 audience_mon,
                 aud_fullscreen,
@@ -167,7 +174,7 @@ fn open_projection_displays(
             open_or_place_display_window(
                 &app,
                 "stage",
-                "SelahCue — Stage Monitor",
+                &format!("SelahCue — Stage Monitor (v{})", env!("CARGO_PKG_VERSION")),
                 "/stage",
                 stage_mon,
                 stage_fullscreen,
@@ -177,7 +184,7 @@ fn open_projection_displays(
             open_or_place_display_window(
                 &app,
                 "audience",
-                "SelahCue — Audience Display",
+                &format!("SelahCue — Audience Display (v{})", env!("CARGO_PKG_VERSION")),
                 "/audience",
                 audience_mon,
                 aud_fullscreen,
@@ -185,7 +192,7 @@ fn open_projection_displays(
             open_or_place_display_window(
                 &app,
                 "stage",
-                "SelahCue — Stage Monitor",
+                &format!("SelahCue — Stage Monitor (v{})", env!("CARGO_PKG_VERSION")),
                 "/stage",
                 stage_mon,
                 externals.len() >= 2,

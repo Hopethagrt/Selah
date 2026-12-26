@@ -5565,8 +5565,20 @@ function SelahCueStudio() {
   );
 }
 
+declare global {
+  interface Window {
+    __SELAHCUE_WINDOW_ROLE__?: string;
+  }
+}
+
 export default function App() {
-  const pathname = typeof window !== 'undefined' ? window.location.pathname : '/';
+  const rawPath = typeof window !== 'undefined' ? window.location.pathname : '/';
+  const pathname = rawPath.replace(/\/+$/, '') || '/';
+  // Desktop projection windows load index.html directly and get their role injected
+  // by the Tauri window builder, so routing does not depend on URL path fallback.
+  const injectedRole = typeof window !== 'undefined' ? window.__SELAHCUE_WINDOW_ROLE__ : undefined;
+  const resolvedRoute =
+    injectedRole === 'audience' || injectedRole === 'stage' ? `/${injectedRole}` : pathname;
   const routeFallback = (
     <div className="min-h-screen bg-[#070709] text-[#8B8B94] flex items-center justify-center text-xs">
       Loading SelahCue…
@@ -5588,7 +5600,7 @@ export default function App() {
     );
   }
 
-  if (pathname === '/audience') {
+  if (resolvedRoute === '/audience') {
     return (
       <ErrorBoundary>
         <Suspense fallback={routeFallback}>
@@ -5598,7 +5610,7 @@ export default function App() {
     );
   }
 
-  if (pathname === '/stage') {
+  if (resolvedRoute === '/stage') {
     return (
       <ErrorBoundary>
         <Suspense fallback={routeFallback}>
@@ -5608,7 +5620,7 @@ export default function App() {
     );
   }
 
-  if (pathname === '/remote') {
+  if (resolvedRoute === '/remote') {
     return (
       <ErrorBoundary>
         <Suspense fallback={routeFallback}>

@@ -37,7 +37,11 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
 async function bootstrap() {
   // Desktop builds load the UI from the bundled app origin; route /api and /ws
   // calls to the local Rust server before any component starts fetching.
-  await initDesktopApiBase();
+  // Never let a stuck desktop-info call block the first render.
+  await Promise.race([
+    initDesktopApiBase().catch(() => {}),
+    new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+  ]);
   createRoot(document.getElementById('root')!).render(<App />);
 }
 
