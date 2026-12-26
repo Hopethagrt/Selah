@@ -94,7 +94,8 @@ pub fn normalize_spoken_cue(raw: &str) -> String {
 
     text = BOOK_ORDINAL_RE
         .replace_all(&text, |caps: &regex::Captures| {
-            let ord = match caps[1].to_lowercase().as_str() {
+            let lowered = caps[1].to_lowercase();
+            let ord = match lowered.as_str() {
                 "first" | "1st" => "1",
                 "second" | "2nd" => "2",
                 "third" | "3rd" => "3",
