@@ -12,9 +12,9 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
 
 Write-Host "==> Installing frontend dependencies..." -ForegroundColor Cyan
 if (Test-Path "package-lock.json") {
-  npm ci
+  npm ci --legacy-peer-deps
 } else {
-  npm install --no-audit --no-fund
+  npm install --legacy-peer-deps --no-audit --no-fund
 }
 
 if (Get-Command wasm-pack -ErrorAction SilentlyContinue) {

@@ -10,11 +10,14 @@ if ! command -v wasm-pack >/dev/null 2>&1; then
 fi
 
 mkdir -p "$OUT_DIR"
-wasm-pack build "$ROOT_DIR/crates/selahcue-wasm" \
-  --target web \
-  --release \
-  --out-dir "$OUT_DIR" \
-  --out-name selahcue_wasm
+(
+  cd "$ROOT_DIR"
+  wasm-pack build crates/selahcue-wasm \
+    --target web \
+    --release \
+    --out-dir ../../public/wasm \
+    --out-name selahcue_wasm
+)
 
 rm -f "$OUT_DIR/.gitignore" "$OUT_DIR/package.json"
 echo "Built selahcue_wasm -> $OUT_DIR"
