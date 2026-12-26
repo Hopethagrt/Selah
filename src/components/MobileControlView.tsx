@@ -105,6 +105,8 @@ export function MobileControlView({
   const originOptions = useMemo(() => {
     const opts: Array<{ label: string; origin: string }> = [];
     const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+    const isTauriOrigin =
+      currentOrigin.startsWith('tauri:') || currentOrigin.includes('tauri.localhost');
     const isLocalHost =
       currentOrigin.includes('localhost') || currentOrigin.includes('127.0.0.1');
 
@@ -116,7 +118,8 @@ export function MobileControlView({
         });
       }
     }
-    if (currentOrigin && !opts.some((o) => o.origin === currentOrigin)) {
+    // The desktop app window origin (tauri.localhost) is not reachable from phones.
+    if (currentOrigin && !isTauriOrigin && !opts.some((o) => o.origin === currentOrigin)) {
       opts.unshift({
         label: isLocalHost ? `This Computer · ${currentOrigin}` : `Current Network Address · ${currentOrigin}`,
         origin: currentOrigin,
@@ -128,9 +131,11 @@ export function MobileControlView({
   useEffect(() => {
     if (!selectedOrigin && originOptions.length > 0) {
       const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+      const isTauriOrigin =
+        currentOrigin.startsWith('tauri:') || currentOrigin.includes('tauri.localhost');
       const isLocalHost =
         currentOrigin.includes('localhost') || currentOrigin.includes('127.0.0.1');
-      if (isLocalHost && networkInfo?.lanAddresses?.[0]?.url) {
+      if ((isLocalHost || isTauriOrigin) && networkInfo?.lanAddresses?.[0]?.url) {
         setSelectedOrigin(networkInfo.lanAddresses[0].url);
       } else {
         setSelectedOrigin(originOptions[0].origin);

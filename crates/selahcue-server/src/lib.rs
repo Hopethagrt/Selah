@@ -385,6 +385,7 @@ pub fn build_router(state: AppState, dist_dir: &std::path::Path) -> Router {
         .route("/api/pacing", post(gemini_proxy::ai_pacing))
         .route("/api/generate-slides", post(gemini_proxy::ai_generate_slides))
         .route("/api/chat", post(gemini_proxy::ai_chat))
+        .route("/api/transcribe", post(gemini_proxy::transcribe_audio))
         .route("/api/bible/init", get(bible_init))
         .route("/api/bible/chapter", get(bible_chapter))
         .route("/api/bible/search", post(bible_search))

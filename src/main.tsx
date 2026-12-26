@@ -1,6 +1,7 @@
 import {createRoot} from 'react-dom/client';
 import {registerSW} from 'virtual:pwa-register';
 import App from './App.tsx';
+import { initDesktopApiBase } from './utils/apiBase';
 import './index.css';
 
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
@@ -33,4 +34,11 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
   }
 }
 
-createRoot(document.getElementById('root')!).render(<App />);
+async function bootstrap() {
+  // Desktop builds load the UI from the bundled app origin; route /api and /ws
+  // calls to the local Rust server before any component starts fetching.
+  await initDesktopApiBase();
+  createRoot(document.getElementById('root')!).render(<App />);
+}
+
+void bootstrap();

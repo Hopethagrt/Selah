@@ -84,6 +84,7 @@ export function AudienceView() {
 
   return (
     <div
+      style={{ backgroundColor: screenMode === 'black' || clearBg ? '#000000' : '#09090B' }}
       className={`min-h-screen w-full text-[#F4F4F6] relative overflow-hidden flex flex-col justify-between select-none ${
         screenMode === 'black' || clearBg ? 'bg-black' : 'bg-[#09090B]'
       }`}
