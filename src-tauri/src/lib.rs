@@ -125,8 +125,11 @@ fn get_display_topology(app: AppHandle) -> DisplayTopologyPayload {
     collect_displays(&app)
 }
 
-#[tauri::command]
-fn open_projection_displays(
+// Window creation must NEVER run on the main thread on Windows. Tauri documents a
+// known WebView2 deadlock when WebviewWindowBuilder runs in a synchronous command
+// or event handler: the window opens but stays blank white. The async command
+// wrapper and the tray thread below both call this helper off the main thread.
+fn open_projection_displays_impl(
     app: AppHandle,
     target: String,
     display_id: Option<String>,
@@ -201,6 +204,16 @@ fn open_projection_displays(
     }
 
     Ok(payload)
+}
+
+#[tauri::command]
+async fn open_projection_displays(
+    app: AppHandle,
+    target: String,
+    display_id: Option<String>,
+    fullscreen: Option<bool>,
+) -> Result<DisplayTopologyPayload, String> {
+    open_projection_displays_impl(app, target, display_id, fullscreen)
 }
 
 #[tauri::command]
@@ -335,7 +348,16 @@ fn setup_system_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> 
                 }
             }
             "auto_displays" => {
-                let _ = open_projection_displays(app.clone(), "both".to_string(), None, None);
+                // Tray menu events run on the main thread; create windows off it.
+                let handle = app.clone();
+                std::thread::spawn(move || {
+                    let _ = open_projection_displays_impl(
+                        handle,
+                        "both".to_string(),
+                        None,
+                        None,
+                    );
+                });
             }
             "next_slide" => {
                 let _ = app.emit(
