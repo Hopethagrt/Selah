@@ -41,12 +41,6 @@ jobs:
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
 
-      - name: Install wasm-pack (optional accelerator)
-        uses: jetli/wasm-pack-action@v0.4.2
-        continue-on-error: true
-        with:
-          version: 'v0.12.1'
-
       - name: Install frontend dependencies
         shell: bash
         run: |
