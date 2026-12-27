@@ -6,6 +6,7 @@ import type {
   MediaFileKind,
   SlideItem,
 } from '../types';
+import { resolveApiUrl } from './apiBase';
 import { computeAspectRatioLabel } from './displayManager';
 import { classifyMediaFile, formatBytes, stripFileExtension } from './mediaStore';
 import type { ShortcutActionId } from './shortcuts';
@@ -620,31 +621,43 @@ async function isRustServerAvailable(): Promise<boolean> {
   }
 }
 
+interface ServerLocalFoldersSnapshot {
+  revision: number;
+  folders: Array<{ id: string; label: string; rootPath: string; addedAt: number; itemCount: number }>;
+  assets: Array<{
+    id: string;
+    folderId: string;
+    folderLabel: string;
+    name: string;
+    relativePath: string;
+    kind: MediaFileKind | 'bible';
+    mimeType: string;
+    sizeBytes: number;
+    streamUrl: string;
+  }>;
+}
+
+function mapServerLocalFolders(data: ServerLocalFoldersSnapshot): LocalFoldersSnapshot {
+  return {
+    revision: data.revision,
+    folders: data.folders.map((f) => ({ ...f, source: 'rust-native' as const })),
+    // Rust returns server-relative media URLs (/api/local-media/...). Resolve them
+    // against the desktop API base when the UI runs from the bundled app origin.
+    assets: data.assets.map((a) => ({
+      ...a,
+      streamUrl: resolveApiUrl(a.streamUrl),
+      source: 'rust-native' as const,
+    })),
+  };
+}
+
 export async function listLocalFoldersSnapshot(): Promise<LocalFoldersSnapshot> {
   if (await isRustServerAvailable()) {
     try {
       const res = await fetch('/api/local-folders');
       if (res.ok) {
-        const data = (await res.json()) as {
-          revision: number;
-          folders: Array<{ id: string; label: string; rootPath: string; addedAt: number; itemCount: number }>;
-          assets: Array<{
-            id: string;
-            folderId: string;
-            folderLabel: string;
-            name: string;
-            relativePath: string;
-            kind: MediaFileKind | 'bible';
-            mimeType: string;
-            sizeBytes: number;
-            streamUrl: string;
-          }>;
-        };
-        return {
-          revision: data.revision,
-          folders: data.folders.map((f) => ({ ...f, source: 'rust-native' as const })),
-          assets: data.assets.map((a) => ({ ...a, source: 'rust-native' as const })),
-        };
+        const data = (await res.json()) as ServerLocalFoldersSnapshot;
+        return mapServerLocalFolders(data);
       }
     } catch {
       // Fallback to browser snapshot
@@ -671,7 +684,7 @@ export async function pickAndMountLocalFolder(): Promise<LocalFoldersSnapshot | 
       const err = await res.json().catch(() => ({}));
       throw new Error(err?.error || 'Could not mount local folder.');
     }
-    const snap = (await res.json()) as LocalFoldersSnapshot;
+    const snap = mapServerLocalFolders((await res.json()) as ServerLocalFoldersSnapshot);
     emitLocalFoldersUpdated();
     return snap;
   }
@@ -819,7 +832,7 @@ export async function rescanLocalFolders(): Promise<LocalFoldersSnapshot> {
     const res = await fetch('/api/local-folders/scan', { method: 'POST' });
     if (res.ok) {
       emitLocalFoldersUpdated();
-      return (await res.json()) as LocalFoldersSnapshot;
+      return mapServerLocalFolders((await res.json()) as ServerLocalFoldersSnapshot);
     }
   }
   return listLocalFoldersSnapshot();

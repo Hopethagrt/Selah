@@ -38,12 +38,20 @@ fn open_or_place_display_window(
     label: &str,
     title: &str,
     route: &str,
-    base_url: &str,
     monitor: Option<&DesktopMonitorInfo>,
     fullscreen: bool,
 ) -> Result<(), String> {
-    let full_url = format!("{}{}", base_url.trim_end_matches('/'), route);
-    let parsed_url: tauri::Url = full_url.parse().map_err(|e| format!("Invalid URL: {e}"))?;
+    // Always load projection windows from the bundled app (http://tauri.localhost on Windows),
+    // never from the local HTTP server URL. Load index.html directly (which always exists
+    // in the bundle) and inject the window role before page scripts run, so the projection
+    // view does not depend on URL route fallback. This keeps every window on one origin so
+    // BroadcastChannel / localStorage projection sync works and Tauri commands stay allowed.
+    let _ = route;
+    let is_stage = label == "stage";
+    let init_script = format!(
+        "window.__SELAHCUE_WINDOW_ROLE__ = '{}';",
+        if is_stage { "stage" } else { "audience" }
+    );
 
     if let Some(existing) = app.get_webview_window(label) {
         if let Some(mon) = monitor {
@@ -62,8 +70,9 @@ fn open_or_place_display_window(
         return Ok(());
     }
 
-    let mut builder = WebviewWindowBuilder::new(app, label, WebviewUrl::External(parsed_url))
+    let mut builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
         .title(title)
+        .initialization_script(init_script)
         .resizable(true);
 
     if let Some(mon) = monitor {
@@ -116,15 +125,16 @@ fn get_display_topology(app: AppHandle) -> DisplayTopologyPayload {
     collect_displays(&app)
 }
 
-#[tauri::command]
-fn open_projection_displays(
+// Window creation must NEVER run on the main thread on Windows. Tauri documents a
+// known WebView2 deadlock when WebviewWindowBuilder runs in a synchronous command
+// or event handler: the window opens but stays blank white. The async command
+// wrapper and the tray thread below both call this helper off the main thread.
+fn open_projection_displays_impl(
     app: AppHandle,
-    state: State<'_, DesktopServerState>,
     target: String,
     display_id: Option<String>,
     fullscreen: Option<bool>,
 ) -> Result<DisplayTopologyPayload, String> {
-    let base_url = state.base_url.lock().map(|g| g.clone()).unwrap_or_default();
     let payload = collect_displays(&app);
     let monitors = &payload.monitors;
 
@@ -157,9 +167,8 @@ fn open_projection_displays(
             open_or_place_display_window(
                 &app,
                 "audience",
-                "SelahCue — Audience Display",
+                &format!("SelahCue — Audience Display (v{})", env!("CARGO_PKG_VERSION")),
                 "/audience",
-                &base_url,
                 audience_mon,
                 aud_fullscreen,
             )?;
@@ -168,9 +177,8 @@ fn open_projection_displays(
             open_or_place_display_window(
                 &app,
                 "stage",
-                "SelahCue — Stage Monitor",
+                &format!("SelahCue — Stage Monitor (v{})", env!("CARGO_PKG_VERSION")),
                 "/stage",
-                &base_url,
                 stage_mon,
                 stage_fullscreen,
             )?;
@@ -179,18 +187,16 @@ fn open_projection_displays(
             open_or_place_display_window(
                 &app,
                 "audience",
-                "SelahCue — Audience Display",
+                &format!("SelahCue — Audience Display (v{})", env!("CARGO_PKG_VERSION")),
                 "/audience",
-                &base_url,
                 audience_mon,
                 aud_fullscreen,
             )?;
             open_or_place_display_window(
                 &app,
                 "stage",
-                "SelahCue — Stage Monitor",
+                &format!("SelahCue — Stage Monitor (v{})", env!("CARGO_PKG_VERSION")),
                 "/stage",
-                &base_url,
                 stage_mon,
                 externals.len() >= 2,
             )?;
@@ -198,6 +204,16 @@ fn open_projection_displays(
     }
 
     Ok(payload)
+}
+
+#[tauri::command]
+async fn open_projection_displays(
+    app: AppHandle,
+    target: String,
+    display_id: Option<String>,
+    fullscreen: Option<bool>,
+) -> Result<DisplayTopologyPayload, String> {
+    open_projection_displays_impl(app, target, display_id, fullscreen)
 }
 
 #[tauri::command]
@@ -332,8 +348,16 @@ fn setup_system_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> 
                 }
             }
             "auto_displays" => {
-                let state = app.state::<DesktopServerState>();
-                let _ = open_projection_displays(app.clone(), state, "both".to_string(), None, None);
+                // Tray menu events run on the main thread; create windows off it.
+                let handle = app.clone();
+                std::thread::spawn(move || {
+                    let _ = open_projection_displays_impl(
+                        handle,
+                        "both".to_string(),
+                        None,
+                        None,
+                    );
+                });
             }
             "next_slide" => {
                 let _ = app.emit(
@@ -362,8 +386,9 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(DesktopServerState {
-            base_url: Mutex::new("http://localhost:3000".to_string()),
+            base_url: Mutex::new(String::new()),
             server_port: Mutex::new(3000),
         })
         .setup(|app| {
@@ -433,11 +458,8 @@ pub fn run() {
                     if let Ok(mut g) = handle.state::<DesktopServerState>().server_port.lock() {
                         *g = addr.port();
                     }
-                    if let Some(main_win) = handle.get_webview_window("main") {
-                        if let Ok(parsed) = url.parse::<tauri::Url>() {
-                            let _ = main_win.navigate(parsed);
-                        }
-                    }
+                    // The booth window stays on the bundled app origin; the frontend
+                    // reaches this server through the resolved API base URL.
                     std::thread::spawn(move || {
                         rt.block_on(std::future::pending::<()>());
                     });

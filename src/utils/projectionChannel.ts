@@ -97,16 +97,24 @@ export function subscribeProjectionUpdates(
   onUpdate: (payload: ActiveProjectionPayload) => void,
 ): () => void {
   const initial = readProjectionSnapshot();
+  let lastStamp = 0;
   if (initial) {
+    lastStamp = initial.updatedAtMs ?? 0;
     onUpdate(initial);
   }
+  const accept = (payload: ActiveProjectionPayload) => {
+    const stamp = payload.updatedAtMs ?? 0;
+    if (stamp && stamp < lastStamp) return;
+    lastStamp = Math.max(lastStamp, stamp);
+    onUpdate(payload);
+  };
 
   let channel: BroadcastChannel | null = null;
   if (typeof BroadcastChannel !== 'undefined') {
     channel = new BroadcastChannel(CHANNEL_NAME);
     channel.onmessage = (event) => {
       if (event.data?.type === 'PROJECTION_UPDATE' && event.data?.payload) {
-        onUpdate(event.data.payload as ActiveProjectionPayload);
+        accept(event.data.payload as ActiveProjectionPayload);
       }
     };
   }
@@ -114,7 +122,7 @@ export function subscribeProjectionUpdates(
   const handleStorage = (event: StorageEvent) => {
     if (event.key === SNAPSHOT_KEY && event.newValue) {
       try {
-        onUpdate(JSON.parse(event.newValue) as ActiveProjectionPayload);
+        accept(JSON.parse(event.newValue) as ActiveProjectionPayload);
       } catch {
         // Ignore parse issues
       }
@@ -122,8 +130,18 @@ export function subscribeProjectionUpdates(
   };
   window.addEventListener('storage', handleStorage);
 
+  // Poll the shared snapshot as a last-resort sync path when neither
+  // BroadcastChannel nor storage events arrive in this window.
+  const pollId = window.setInterval(() => {
+    const snap = readProjectionSnapshot();
+    if (snap && (snap.updatedAtMs ?? 0) > lastStamp) {
+      accept(snap);
+    }
+  }, 500);
+
   return () => {
     channel?.close();
     window.removeEventListener('storage', handleStorage);
+    window.clearInterval(pollId);
   };
 }

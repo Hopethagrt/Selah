@@ -230,6 +230,101 @@ pub async fn lyrics_search(Json(body): Json<LyricsSearchRequest>) -> Result<Json
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct TranscribeRequest {
+    audio_base64: Option<String>,
+    mime_type: Option<String>,
+}
+
+pub async fn transcribe_audio(
+    Json(body): Json<TranscribeRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let audio = body.audio_base64.unwrap_or_default();
+    if audio.trim().is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Missing audioBase64 payload." })),
+        ));
+    }
+    let mime = body.mime_type.unwrap_or_else(|| "audio/mp3".to_string());
+    let key = gemini_api_key();
+    if key.is_empty() {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "Gemini API key is missing or invalid. Please check your GEMINI_API_KEY in Settings > Secrets."
+            })),
+        ));
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(180))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+
+    let mut transcript = String::new();
+    for model in ["gemini-3.5-transcribe", "gemini-3.5-flash-lite"] {
+        let url = format!(
+            "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
+        );
+        let req_body = json!({
+            "contents": [{
+                "role": "user",
+                "parts": [
+                    { "inlineData": { "mimeType": mime, "data": audio } },
+                    { "text": "Transcribe this church service or sermon audio accurately with punctuation." }
+                ]
+            }]
+        });
+        let Ok(resp) = client
+            .post(&url)
+            .header("User-Agent", "aistudio-build")
+            .json(&req_body)
+            .send()
+            .await
+        else {
+            continue;
+        };
+        if !resp.status().is_success() {
+            continue;
+        }
+        let Ok(payload) = resp.json::<Value>().await else {
+            continue;
+        };
+        let text = payload
+            .pointer("/candidates/0/content/parts/0/text")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if !text.is_empty() {
+            transcript = text;
+            break;
+        }
+    }
+
+    if transcript.is_empty() {
+        return Ok(Json(json!({ "transcript": "", "extractedSlides": [] })));
+    }
+
+    let prompt = format!(
+        "Extract key projection slides (Scripture verses referenced, worship song moments, or key sermon takeaways) from this transcript:\n\n{transcript}\n\nReturn JSON: {{\"extractedSlides\":[{{\"id\":\"s1\",\"label\":\"...\",\"heading\":\"...\",\"body\":\"...\",\"footer\":\"...\"}}]}}"
+    );
+    let extracted = match gemini_generate_json(&prompt, None).await {
+        Ok(parsed) => parsed
+            .get("extractedSlides")
+            .cloned()
+            .unwrap_or_else(|| json!([])),
+        Err(_) => json!([]),
+    };
+
+    Ok(Json(json!({
+        "transcript": transcript,
+        "extractedSlides": extracted,
+    })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PacingRequest {
     service_title: Option<String>,
     remaining_segments: Option<Value>,

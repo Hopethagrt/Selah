@@ -6,6 +6,7 @@ import {
   subscribeProjectionUpdates,
 } from '../utils/projectionChannel';
 import { MediaProjectionSurface } from './MediaProjectionSurface';
+import { APP_VERSION } from '../version';
 
 export function AudienceView() {
   const [payload, setPayload] = useState<ActiveProjectionPayload | null>(null);
@@ -84,6 +85,7 @@ export function AudienceView() {
 
   return (
     <div
+      style={{ backgroundColor: screenMode === 'black' || clearBg ? '#000000' : '#09090B' }}
       className={`min-h-screen w-full text-[#F4F4F6] relative overflow-hidden flex flex-col justify-between select-none ${
         screenMode === 'black' || clearBg ? 'bg-black' : 'bg-[#09090B]'
       }`}
@@ -136,7 +138,7 @@ export function AudienceView() {
         }`}
       >
         <span className="text-xs font-medium tracking-wide text-[#8E8E98]">
-          SelahCue Audience Output
+          SelahCue Audience Output · v{APP_VERSION}
         </span>
         <button
           type="button"

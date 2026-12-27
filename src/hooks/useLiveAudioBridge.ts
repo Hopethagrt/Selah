@@ -4,6 +4,7 @@ import {
   downsampleTo16k,
   float32ToBase64Pcm16,
   Pcm24kPlaybackQueue,
+  StreamingResampler16k,
 } from '../utils/audioPcm';
 
 export type LiveBridgeMode = 'off' | 'transcribe' | 'translate';
@@ -37,7 +38,7 @@ const VOSK_MIN_MODEL_BYTES = 10_000_000;
 const VOSK_EXPECTED_BYTES = 41_184_862;
 const VOSK_DEFAULT_CHUNK_BYTES = 4 * 1024 * 1024;
 const SAMPLE_RATE = 16000;
-const CAPTURE_BUFFER_SIZE = 2048; // 128ms audio frame cadence for snappy streaming partials
+const CAPTURE_BUFFER_SIZE = 2048; // ~43ms at 48 kHz for snappy streaming partials
 
 function classifyAudioError(err: unknown): { kind: MicErrorKind; message: string } {
   const msg = err instanceof Error ? err.message : String(err);
@@ -926,13 +927,16 @@ export function useLiveAudioBridge(options: UseLiveAudioBridgeOptions) {
             'Microphone API is unavailable in this browser context. Upload an audio clip instead.',
           );
         }
+        // Capture at the device's native rate and resample to 16 kHz in JS.
+        // Asking getUserMedia or a non-default AudioContext for 16 kHz is unreliable:
+        // some browsers ignore the constraint or resample the stream badly, and Vosk
+        // then receives audio at the wrong rate (wrong or nonsense words).
         const stream = await navigator.mediaDevices.getUserMedia({
           audio: {
             echoCancellation: true,
             noiseSuppression: true,
             autoGainControl: true,
             channelCount: 1,
-            sampleRate: SAMPLE_RATE,
           },
         });
         if (intentionalCloseRef.current) {
@@ -945,10 +949,7 @@ export function useLiveAudioBridge(options: UseLiveAudioBridgeOptions) {
           openTranslateTransport(config);
         }
 
-        const inputCtx =
-          targetMode === 'transcribe'
-            ? new AudioContext({ sampleRate: SAMPLE_RATE })
-            : new AudioContext();
+        const inputCtx = new AudioContext();
         if (inputCtx.state === 'suspended') await inputCtx.resume();
         inputCtxRef.current = inputCtx;
 
@@ -968,21 +969,20 @@ export function useLiveAudioBridge(options: UseLiveAudioBridgeOptions) {
         source.connect(processor);
         processor.connect(inputCtx.destination);
 
+        const sourceSampleRate = inputCtx.sampleRate;
+        const resampler = new StreamingResampler16k(sourceSampleRate);
+
         if (targetMode === 'transcribe' && model) {
           const recognizer = new model.KaldiRecognizer(SAMPLE_RATE);
           recognizer.setWords(false);
           attachRecognizerListeners(recognizer);
           voskRecognizerRef.current = recognizer;
 
-          const sourceSampleRate = inputCtx.sampleRate;
           processor.onaudioprocess = (event) => {
             const rec = voskRecognizerRef.current;
             if (!rec) return;
-            const channel = event.inputBuffer.getChannelData(0);
-            const pcm16k =
-              sourceSampleRate === SAMPLE_RATE
-                ? channel
-                : downsampleTo16k(channel, sourceSampleRate);
+            const pcm16k = resampler.push(event.inputBuffer.getChannelData(0));
+            if (pcm16k.length === 0) return;
             try {
               rec.acceptWaveformFloat(pcm16k, SAMPLE_RATE);
             } catch {
@@ -995,10 +995,9 @@ export function useLiveAudioBridge(options: UseLiveAudioBridgeOptions) {
           return;
         }
 
-        const sourceSampleRate = inputCtx.sampleRate;
         processor.onaudioprocess = (event) => {
-          const pcm16k = downsampleTo16k(event.inputBuffer.getChannelData(0), sourceSampleRate);
-          sendPcmChunk(float32ToBase64Pcm16(pcm16k));
+          const pcm16k = resampler.push(event.inputBuffer.getChannelData(0));
+          if (pcm16k.length > 0) sendPcmChunk(float32ToBase64Pcm16(pcm16k));
         };
       } catch (err) {
         if (intentionalCloseRef.current) return;
