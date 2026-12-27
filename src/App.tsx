@@ -62,6 +62,7 @@ import { MediaLibraryDock } from './components/MediaLibraryDock';
 import type { UnifiedPreviewTarget } from './components/MediaPreviewModal';
 import { MediaProjectionSurface } from './components/MediaProjectionSurface';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { UpdateBanner } from './components/UpdateBanner';
 import {
   EdgeResizeHandle,
   ResizableHeightBox,
@@ -5633,6 +5634,7 @@ export default function App() {
   return (
     <ErrorBoundary>
       <SelahCueStudio />
+      <UpdateBanner />
     </ErrorBoundary>
   );
 }

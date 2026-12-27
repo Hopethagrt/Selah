@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "SelahCue",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "identifier": "app.selahcue.studio",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -31,6 +31,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "createUpdaterArtifacts": true,
     "resources": ["../dist"],
     "icon": [
       "icons/32x32.png",
@@ -51,6 +52,14 @@
       "appimage": {
         "bundleMediaFramework": true
       }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDFGRTA2NkU0QjZBRDhCQzAKUldUQWk2MjI1R2JnSDArcXozdTFIODQvZ0s4Mm1IZjJqUFNDUSsvVm9OMzFDMndrM0t4c2hWWW8K",
+      "endpoints": [
+        "https://github.com/Hopethagrt/Selah/releases/latest/download/latest.json"
+      ]
     }
   }
 }
