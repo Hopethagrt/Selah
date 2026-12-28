@@ -280,7 +280,14 @@ export function extractScriptureReferences(input: string): ParsedScriptureRef[] 
   const regex =
     /(?:^|[\s(,;])((?:[1-3]|I{1,3})\s*[A-Za-z]+|Song\s+of\s+(?:Solomon|Songs)|Canticle\s+of\s+Canticles|[A-Za-z]{2,})\s+(chapter\s+)?(\d{1,3})(?:\s*(?::|\bverses?\s+|\bvv?\.?\s*)(\d{1,3})(?:\s*(?:-|–|—|\bto\b|\bthrough\b)\s*(\d{1,3}))?)?(?=$|[\s).,;!?])/gi;
 
-  for (const match of normalized.matchAll(regex)) {
+  // Use exec (not matchAll) so a rejected candidate can retry one character later.
+  // Example: "read 1 peter 5:7" first matches "read 1" (not a book); retrying from the
+  // next position lets "1 peter 5:7" match as the numbered book it really is.
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(normalized)) !== null) {
+    const retryNextChar = () => {
+      regex.lastIndex = match!.index + 1;
+    };
     const rawBook = match[1];
     const hasChapterWord = Boolean(match[2]);
     const chStr = match[3];
@@ -294,14 +301,29 @@ export function extractScriptureReferences(input: string): ParsedScriptureRef[] 
       !hasChapterWord &&
       AMBIGUOUS_SHORT_KEYS.has(compact)
     ) {
+      retryNextChar();
       continue;
     }
 
     const book = EXACT_BOOK_MAP.get(key) ?? EXACT_BOOK_MAP.get(compact);
-    if (!book) continue;
+    if (!book) {
+      retryNextChar();
+      continue;
+    }
+
+    // Skip an incomplete spoken cue such as "John chapter 3 verse" (no verse number yet).
+    // Treating it as a whole-chapter match would project the wrong verses mid-sentence.
+    const rest = normalized.slice(match.index + match[0].length);
+    if (!vStartStr && /^\s*verses?\b/i.test(rest)) {
+      retryNextChar();
+      continue;
+    }
 
     const rawChapter = parseInt(chStr, 10);
-    if (!Number.isFinite(rawChapter) || rawChapter <= 0) continue;
+    if (!Number.isFinite(rawChapter) || rawChapter <= 0) {
+      retryNextChar();
+      continue;
+    }
 
     let ref: ParsedScriptureRef;
     if (book.chaptersCount === 1 && !vStartStr && rawChapter > 1) {
@@ -312,7 +334,10 @@ export function extractScriptureReferences(input: string): ParsedScriptureRef[] 
         endVerse: rawChapter,
       };
     } else {
-      if (rawChapter > book.chaptersCount) continue;
+      if (rawChapter > book.chaptersCount) {
+        retryNextChar();
+        continue;
+      }
       const startVerse = vStartStr ? Math.max(1, parseInt(vStartStr, 10)) : undefined;
       const endVerse = vEndStr ? Math.max(startVerse ?? 1, parseInt(vEndStr, 10)) : startVerse;
       ref = { book, chapter: rawChapter, startVerse, endVerse };

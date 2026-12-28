@@ -213,6 +213,13 @@ static EXTRACT_REF_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?i)(?:^|[\s(,;])((?:[1-3]|I{1,3})\s*[A-Za-z]+|Song\s+of\s+(?:Solomon|Songs)|Canticle\s+of\s+Canticles|[A-Za-z]{2,})\s+(chapter\s+)?(\d{1,3})(?:\s*(?::|\bverses?\s+|\bvv?\.?\s*)(\d{1,3})(?:\s*(?:-|–|—|\bto\b|\bthrough\b)\s*(\d{1,3}))?)?(?=$|[\s).,;!?])").unwrap()
 });
 
+// A word directly before a numbered book ("read 1 peter 5:7") makes EXTRACT_REF_RE
+// first match the word plus the number ("read 1") and skip the real book. Drop that
+// leading word so the numbered book matches cleanly.
+static NUMBERED_BOOK_PREFIX_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)\b[A-Za-z]{2,}\s+((?:[1-3]|I{1,3})\s*(?:samuel|kings|chronicles|corinthians|thessalonians|timothy|peter|john))\b").unwrap()
+});
+
 fn build_parsed_ref(
     book: &'static BibleBookMeta,
     raw_chapter: u16,
@@ -278,10 +285,11 @@ pub fn parse_scripture_reference(input: &str) -> Option<ParsedScriptureRef> {
 }
 
 pub fn extract_scripture_references(input: &str) -> Vec<ParsedScriptureRef> {
-    let normalized = normalize_spoken_ordinals(input.trim());
-    if normalized.is_empty() {
+    let normalized_ord = normalize_spoken_ordinals(input.trim());
+    if normalized_ord.is_empty() {
         return Vec::new();
     }
+    let normalized = NUMBERED_BOOK_PREFIX_RE.replace_all(&normalized_ord, "$1").into_owned();
     let mut results = Vec::new();
     let mut seen = HashSet::new();
 
@@ -303,6 +311,20 @@ pub fn extract_scripture_references(input: &str) -> Vec<ParsedScriptureRef> {
             .get(5)
             .and_then(|m| m.as_str().parse::<u16>().ok())
             .map(|v| v.max(1));
+
+        // Skip an incomplete spoken cue such as "John chapter 3 verse" (no verse number yet).
+        if start_v.is_none() {
+            if let Some(m0) = caps.get(0) {
+                let rest = normalized[m0.end()..].trim_start();
+                if rest
+                    .get(..5)
+                    .map(|s| s.eq_ignore_ascii_case("verse"))
+                    .unwrap_or(false)
+                {
+                    continue;
+                }
+            }
+        }
 
         let key = normalize_book_key(raw_book);
         let compact = key.replace(' ', "");

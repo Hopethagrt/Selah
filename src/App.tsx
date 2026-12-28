@@ -1188,8 +1188,10 @@ function SelahCueStudio() {
   const autoCueRef = useRef(autoCueArmed);
   autoCueRef.current = autoCueArmed;
   const cueSeqRef = useRef(0);
-  const lastTranscriptRef = useRef('');
+  const lastTranscriptRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
   const partialCueTimerRef = useRef<number | null>(null);
+  const partialRefStreakRef = useRef<{ sig: string; count: number }>({ sig: '', count: 0 });
+  const lastAutoProjectRef = useRef<{ key: string; at: number }>({ key: '', at: 0 });
 
   // Pre-tokenized inverted index across segments, library, and offline songs (<1ms lookup)
   const fastCueIndex = useMemo(
@@ -1343,15 +1345,31 @@ function SelahCueStudio() {
   );
 
   const analyzeSpokenCue = useCallback(
-    async (spokenText: string, options?: { previewOnly?: boolean }) => {
+    async (spokenText: string, options?: { previewOnly?: boolean; projectIfExplicit?: boolean }) => {
       const clean = spokenText.trim();
       if (!clean) return;
       const normalized = normalizeSpokenCueFast(clean) || clean;
       const previewOnly = options?.previewOnly ?? false;
+      const projectPartial = previewOnly && options?.projectIfExplicit === true;
       const seq = ++cueSeqRef.current;
       if (!previewOnly) setCueLoading(true);
       setCueError(null);
       const activeBibleCode = bible.activeTranslation?.code ?? bible.prefs.preferredTranslation;
+
+      // Project to Audience output when armed. Skip an identical cue that was just
+      // auto-projected so repeated partials do not republish the same slide.
+      const tryAutoProject = (cue: CueSuggestion | undefined) => {
+        if (!cue || !cue.slide) return;
+        if (!autoCueRef.current || outputLayersRef.current.outputLocked) return;
+        if (cue.confidence < 0.82) return;
+        const key = `${cue.id}|${cue.title}|${cue.slide.id}|${cue.slides?.length ?? 1}`;
+        const now = Date.now();
+        if (lastAutoProjectRef.current.key === key && now - lastAutoProjectRef.current.at < 8000) {
+          return;
+        }
+        lastAutoProjectRef.current = { key, at: now };
+        projectCatalogOrAdHoc(cue.slide, cue.title, cue.segmentId, cue.slideIndex, cue.type, cue.slides);
+      };
 
       try {
         const [bibleRes, localCatalog] = await Promise.all([
@@ -1376,23 +1394,12 @@ function SelahCueStudio() {
             (a, b) => b.confidence - a.confidence,
           );
           setCueSuggestions(combined);
-          const top = combined[0];
-          if (
-            !previewOnly &&
-            autoCueRef.current &&
-            !outputLayersRef.current.outputLocked &&
-            top &&
-            top.confidence >= 0.82 &&
-            top.slide
-          ) {
-            projectCatalogOrAdHoc(
-              top.slide,
-              top.title,
-              top.segmentId,
-              top.slideIndex,
-              top.type,
-              top.slides,
-            );
+          // A settled partial with a complete chapter:verse reference can go live
+          // before Vosk finalizes the sentence at the next pause.
+          const partialHasCompleteRef =
+            projectPartial && bibleRes.isExplicitRef && /\d{1,3}:\d{1,3}/.test(normalized);
+          if (!previewOnly || partialHasCompleteRef) {
+            tryAutoProject(combined[0]);
           }
           return;
         }
@@ -1454,17 +1461,7 @@ function SelahCueStudio() {
 
         if (seq !== cueSeqRef.current) return;
         setCueSuggestions(merged);
-        const top = merged[0];
-        if (autoCueRef.current && top && top.confidence >= 0.82 && top.slide) {
-          projectCatalogOrAdHoc(
-            top.slide,
-            top.title,
-            top.segmentId,
-            top.slideIndex,
-            top.type,
-            top.slides,
-          );
-        }
+        if (!previewOnly) tryAutoProject(merged[0]);
       } catch (err) {
         if (seq !== cueSeqRef.current) return;
         // Seamless offline SQLite + local catalog fallback if Gemini API fails / quota reached
@@ -1481,15 +1478,8 @@ function SelahCueStudio() {
         if (fallbackMerged.length > 0) {
           setCueSuggestions(fallbackMerged);
           const top = fallbackMerged[0];
-          if (!previewOnly && autoCueRef.current && top && top.confidence >= 0.85 && top.slide) {
-            projectCatalogOrAdHoc(
-              top.slide,
-              top.title,
-              top.segmentId,
-              top.slideIndex,
-              top.type,
-              top.slides,
-            );
+          if (!previewOnly && top && top.confidence >= 0.85) {
+            tryAutoProject(top);
           }
           return;
         }
@@ -1540,10 +1530,27 @@ function SelahCueStudio() {
       if (partialCueTimerRef.current !== null) {
         window.clearTimeout(partialCueTimerRef.current);
       }
-      // Balance speed and accuracy: preview live suggestions mid-sentence without projecting prematurely
+      // Preview suggestions mid-sentence. When four partials in a row resolve to the
+      // same complete chapter:verse reference, project it to the Audience output
+      // right away instead of waiting for Vosk to finalize at the next pause.
+      // Four matching partials avoid firing on a half-heard word (3:6 before 3:16).
+      const normalizedPartial = normalizeSpokenCueFast(trimmed) || trimmed;
+      // Full list of complete verse references in the partial, so a partial that adds
+      // a second (possibly half-heard) reference counts as a new, unstable signature.
+      const refSig = extractScriptureReferences(normalizedPartial)
+        .filter((r) => r.startVerse !== undefined)
+        .map((r) => `${r.book.bookNumber}:${r.chapter}:${r.startVerse}-${r.endVerse ?? r.startVerse}`)
+        .join('|');
+      const prevStreak = partialRefStreakRef.current;
+      const nextStreak =
+        refSig && refSig === prevStreak.sig
+          ? { sig: refSig, count: prevStreak.count + 1 }
+          : { sig: refSig, count: refSig ? 1 : 0 };
+      partialRefStreakRef.current = nextStreak;
+      const stableCompleteRef = nextStreak.count >= 4;
       partialCueTimerRef.current = window.setTimeout(() => {
         partialCueTimerRef.current = null;
-        void analyzeSpokenCue(trimmed, { previewOnly: true });
+        void analyzeSpokenCue(trimmed, { previewOnly: true, projectIfExplicit: stableCompleteRef });
       }, 120);
     },
     onFinalTranscript: (text) => {
@@ -1551,10 +1558,18 @@ function SelahCueStudio() {
         window.clearTimeout(partialCueTimerRef.current);
         partialCueTimerRef.current = null;
       }
+      partialRefStreakRef.current = { sig: '', count: 0 };
+      const now = Date.now();
       const prev = lastTranscriptRef.current;
-      const words = text.trim().split(/\s+/).length;
-      const phrase = words < 5 && prev ? `${prev} ${text}` : text;
-      lastTranscriptRef.current = text;
+      const words = text.trim().split(/\s+/).filter(Boolean).length;
+      // Only join a short fragment to the previous phrase when it is recent and does
+      // not contain a reference of its own, so stale or new references never merge.
+      const hasOwnReference = /\d/.test(normalizeSpokenCueFast(text) || text);
+      const phrase =
+        words < 5 && prev.text && now - prev.at < 5000 && !hasOwnReference
+          ? `${prev.text} ${text}`
+          : text;
+      lastTranscriptRef.current = { text, at: now };
       void analyzeSpokenCue(phrase);
     },
     onTranslationCaptions: (source, translated) => {
@@ -2376,6 +2391,12 @@ function SelahCueStudio() {
       liveAudio.stopSession();
     } else {
       playMicChime('on');
+      // Listening means the operator wants spoken Scripture cues to reach the
+      // Audience output, so arm Auto-Cue when the mic starts.
+      lastAutoProjectRef.current = { key: '', at: 0 };
+      partialRefStreakRef.current = { sig: '', count: 0 };
+      setAutoCueArmed(true);
+      setToast('Auto-Cue armed · spoken references go to Audience output');
       void liveAudio.startSession('transcribe');
     }
   };

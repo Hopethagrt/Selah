@@ -1,5 +1,8 @@
-// Lightweight spoken-transcript normalizer so offline Whisper Tiny output
-// resolves cleanly to Bible references (e.g. "first corinthians chapter thirteen verse four" -> "1 Corinthians 13:4").
+// Lightweight spoken-transcript normalizer so offline speech output resolves
+// cleanly to Bible references (e.g. "first corinthians chapter thirteen verse four" -> "1 Corinthians 13:4",
+// "john three sixteen" -> "John 3:16").
+
+import { BIBLE_BOOKS } from '../data/bibleCanon';
 
 const ORDINAL_BOOKS: Record<string, string> = {
   first: '1',
@@ -65,6 +68,38 @@ const PHONETIC_BOOK_FIXES: Array<[RegExp, string]> = [
   [/\b(?:jeremia|jeremya)\b/gi, 'Jeremiah'],
 ];
 
+// Bible book names and unambiguous aliases, longest first, so "John 3 16" and
+// "1 Corinthians 13 4" collapse to "John 3:16" and "1 Corinthians 13:4".
+const BOOK_REFERENCE_ALT = (() => {
+  const forms = new Set<string>();
+  for (const book of BIBLE_BOOKS) {
+    forms.add(book.name.toLowerCase());
+    for (const alias of book.aliases) {
+      const clean = alias.toLowerCase().trim();
+      if (clean.length >= 4 || /^[1-3]/.test(clean)) forms.add(clean);
+    }
+  }
+  return [...forms]
+    .sort((a, b) => b.length - a.length)
+    .map((form) => form.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+'))
+    .join('|');
+})();
+
+const VERSE_WORD = '(?:verses?|vs\\.?|vv?\\.?)';
+
+const BOOK_CHAPTER_VERSE_RE = new RegExp(
+  `\\b(${BOOK_REFERENCE_ALT})\\s+(\\d{1,3})(?:\\s*[:,]\\s*|\\s*${VERSE_WORD}\\s+|\\s+)(\\d{1,3})(?:\\s*(?:to|through|thru|-|–|—)\\s*(\\d{1,3}))?\\b`,
+  'gi',
+);
+
+function collapseBookChapterVerse(text: string): string {
+  return text.replace(
+    BOOK_CHAPTER_VERSE_RE,
+    (_, book: string, chapter: string, verse: string, verseEnd?: string) =>
+      `${book} ${chapter}:${verse}${verseEnd ? `-${verseEnd}` : ''}`,
+  );
+}
+
 function convertSpokenNumbers(text: string): string {
   // Handle "one hundred [and] twenty three"
   let out = text.replace(
@@ -114,20 +149,41 @@ export function normalizeSpokenCue(raw: string): string {
     (_, ord: string, book: string) => `${ORDINAL_BOOKS[ord.toLowerCase()] ?? ord} ${book}`,
   );
 
+  // Speech models often write number homophones right after "verse" ("verse for" = verse 4).
+  text = text
+    .replace(/\b(verses?)\s+(?:for|fore)\b/gi, '$1 4')
+    .replace(/\b(verses?)\s+too\b/gi, '$1 2')
+    .replace(/\b(verses?)\s+won\b/gi, '$1 1')
+    .replace(/\b(verses?)\s+ate\b/gi, '$1 8');
+
   // Convert spoken numbers for chapter/verse phrases
   text = convertSpokenNumbers(text);
 
+  // Vosk sometimes hears "verse" as "or" or "first" after a chapter number
+  // ("chapter 5 or 7" = chapter 5, verse 7). Treat it as the verse marker.
+  text = text.replace(/\bchapter\s+(\d+)\s+(?:or|first)\s+(\d+)\b/gi, 'chapter $1 verse $2');
+
   // Turn "Book chapter 23 verse 1 through 4" / "Book 23 verse 1" into "Book 23:1-4"
   text = text
-    .replace(/\bchapter\s+(\d+)\s*(?:,|and)?\s*verses?\s+(\d+)(?:\s*(?:to|through|dash|-)\s*(\d+))?\b/gi, (_, ch, v1, v2) =>
-      v2 ? `${ch}:${v1}-${v2}` : `${ch}:${v1}`,
+    .replace(
+      new RegExp(
+        `\\bchapter\\s+(\\d+)\\s*(?:,|and)?\\s*${VERSE_WORD}\\s+(\\d+)(?:\\s*(?:to|through|thru|dash|-)\\s*(\\d+))?\\b`,
+        'gi',
+      ),
+      (_, ch, v1, v2) => (v2 ? `${ch}:${v1}-${v2}` : `${ch}:${v1}`),
     )
-    .replace(/(\d+)\s+verses?\s+(\d+)(?:\s*(?:to|through|dash|-)\s*(\d+))?\b/gi, (_, ch, v1, v2) =>
-      v2 ? `${ch}:${v1}-${v2}` : `${ch}:${v1}`,
+    .replace(
+      new RegExp(
+        `(\\d+)\\s+${VERSE_WORD}\\s+(\\d+)(?:\\s*(?:to|through|thru|dash|-)\\s*(\\d+))?\\b`,
+        'gi',
+      ),
+      (_, ch, v1, v2) => (v2 ? `${ch}:${v1}-${v2}` : `${ch}:${v1}`),
     )
-    .replace(/\bchapter\s+(\d+)\b/gi, '$1')
-    .replace(/\s+/g, ' ')
-    .trim();
+    .replace(/\bchapter\s+(\d+)\b/gi, '$1');
 
-  return text;
+  // Collapse "Book chapter verse" with no chapter/verse words into "Book chapter:verse"
+  // so the reference parser reads the verse instead of only the chapter.
+  text = collapseBookChapterVerse(text);
+
+  return text.replace(/\s+/g, ' ').trim();
 }

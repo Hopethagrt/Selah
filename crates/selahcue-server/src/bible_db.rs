@@ -3,7 +3,7 @@ use selahcue_core::{
     extract_scripture_references, get_book_by_number, normalize_spoken_cue, BIBLE_BOOKS,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -420,7 +420,20 @@ impl BibleDatabase {
         let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
 
         // 1. Canonical scripture reference lookup
-        let refs = extract_scripture_references(&effective_query);
+        let extracted_refs = extract_scripture_references(&effective_query);
+        // If a verse-specific reference (e.g. "John 3:16") and a chapter-only reference
+        // (e.g. trailing partial "John 3") target the same chapter, keep only the specific one.
+        let specific_chapters: HashSet<(u16, u16)> = extracted_refs
+            .iter()
+            .filter(|r| r.start_verse.is_some())
+            .map(|r| (r.book_number, r.chapter))
+            .collect();
+        let refs: Vec<_> = extracted_refs
+            .into_iter()
+            .filter(|r| {
+                r.start_verse.is_some() || !specific_chapters.contains(&(r.book_number, r.chapter))
+            })
+            .collect();
         if !refs.is_empty() {
             let mut stmt = conn
                 .prepare(

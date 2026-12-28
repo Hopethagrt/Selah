@@ -525,7 +525,18 @@ function searchBible(params: {
       ? extractScriptureReferences(query)
       : [];
 
-  for (const ref of extractedRefs) {
+  // If a verse-specific reference (e.g. "John 3:16") and a chapter-only reference
+  // (e.g. trailing partial "John 3") target the same chapter, keep only the specific one.
+  const specificChapters = new Set(
+    extractedRefs
+      .filter((r) => r.startVerse !== undefined)
+      .map((r) => `${r.book.bookNumber}:${r.chapter}`),
+  );
+  const refsToSearch = extractedRefs.filter(
+    (r) => r.startVerse !== undefined || !specificChapters.has(`${r.book.bookNumber}:${r.chapter}`),
+  );
+
+  for (const ref of refsToSearch) {
     const vStart = ref.startVerse ?? 1;
     const vEnd = ref.endVerse ?? (ref.startVerse ? ref.startVerse : 12);
     const refRows = db.selectObjects(
@@ -560,7 +571,7 @@ function searchBible(params: {
     }
   }
 
-  const hasSatisfiedRef = extractedRefs.length > 0 && hits.length > 0;
+  const hasSatisfiedRef = refsToSearch.length > 0 && hits.length > 0;
 
   // 2. Exact/AND Full-Text Search (FTS5)
   const ftsQuery = buildFtsQuery(query);
