@@ -156,12 +156,31 @@ export function normalizeSpokenCue(raw: string): string {
     .replace(/\b(verses?)\s+won\b/gi, '$1 1')
     .replace(/\b(verses?)\s+ate\b/gi, '$1 8');
 
+  // Vosk hears "through" as "three" (and "to" as "two") between verse numbers
+  // ("psalm 23 verse one three three" = Psalm 23:1-3). Must run before the words
+  // become digits.
+  const spokenNum = '(?:\\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)';
+  text = text.replace(
+    new RegExp(`\\b(verses?)\\s+(${spokenNum})\\s+(?:three|two)\\s+(${spokenNum})\\b`, 'gi'),
+    '$1 $2 through $3',
+  );
+
   // Convert spoken numbers for chapter/verse phrases
   text = convertSpokenNumbers(text);
 
-  // Vosk sometimes hears "verse" as "or" or "first" after a chapter number
+  // When the verse marker is dropped at the end of a reference, speech models
+  // write the verse number as a homophone ("first corinthians thirteen for" =
+  // 1 Corinthians 13:4). Only convert at the end of the text or before punctuation,
+  // so a real word like "for" in "john 3:16 for god so loved" stays.
+  text = text
+    .replace(/\b(\d+)\s+(?:for|fore)\b(?=\s*(?:[.,!?]|$))/gi, '$1 4')
+    .replace(/\b(\d+)\s+too\b(?=\s*(?:[.,!?]|$))/gi, '$1 2')
+    .replace(/\b(\d+)\s+won\b(?=\s*(?:[.,!?]|$))/gi, '$1 1')
+    .replace(/\b(\d+)\s+ate\b(?=\s*(?:[.,!?]|$))/gi, '$1 8');
+
+  // Vosk sometimes hears "verse" as "or", "first" or "for" after a chapter number
   // ("chapter 5 or 7" = chapter 5, verse 7). Treat it as the verse marker.
-  text = text.replace(/\bchapter\s+(\d+)\s+(?:or|first)\s+(\d+)\b/gi, 'chapter $1 verse $2');
+  text = text.replace(/\bchapter\s+(\d+)\s+(?:or|first|for|fore)\s+(\d+)\b/gi, 'chapter $1 verse $2');
 
   // Turn "Book chapter 23 verse 1 through 4" / "Book 23 verse 1" into "Book 23:1-4"
   text = text
