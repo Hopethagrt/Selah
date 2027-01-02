@@ -219,6 +219,19 @@ function readInitialTheme(): ThemeMode {
   return stored === 'light' ? 'light' : 'dark';
 }
 
+// Spoken navigation commands, e.g. "next verse" after a projected verse.
+function parseSpokenNavigationCommand(raw: string): 'next-verse' | null {
+  const clean = raw
+    .toLowerCase()
+    .replace(/[^a-z\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (/^(?:go to |read |show |please )?(?:the )?next (?:verse|scripture)$/.test(clean)) {
+    return 'next-verse';
+  }
+  return null;
+}
+
 function SelahCueStudio() {
   const {
     user,
@@ -464,14 +477,31 @@ function SelahCueStudio() {
     | null
   >(null);
   const lastProcessedStepNonceRef = useRef(0);
+  // Last Scripture verse sent to the Audience output, so spoken "next verse" can
+  // move one verse forward from what the audience currently sees.
+  const lastProjectedScriptureRef = useRef<{
+    translationCode: string;
+    bookNumber: number;
+    chapterNumber: number;
+    verseNumber: number;
+  } | null>(null);
 
   // When stepping scriptures via Ctrl + < (next) / Ctrl + > (previous), project directly to Main Output
   useEffect(() => {
     const evt = bible.lastSteppedEvent;
     if (!evt || evt.nonce === lastProcessedStepNonceRef.current) return;
     lastProcessedStepNonceRef.current = evt.nonce;
+    const parsed = extractScriptureReferences(evt.title)[0];
+    if (parsed) {
+      lastProjectedScriptureRef.current = {
+        translationCode: bible.activeTranslation?.code ?? bible.prefs.preferredTranslation,
+        bookNumber: parsed.book.bookNumber,
+        chapterNumber: parsed.chapter,
+        verseNumber: parsed.endVerse ?? parsed.startVerse ?? 1,
+      };
+    }
     projectLiveRef.current?.(evt.slide, evt.title, undefined, 0, 'scripture', evt.slides);
-  }, [bible.lastSteppedEvent]);
+  }, [bible.lastSteppedEvent, bible.activeTranslation?.code, bible.prefs.preferredTranslation]);
 
   // Timer & service pacing state
   const [isRunning, setIsRunning] = useState(false);
@@ -1185,6 +1215,92 @@ function SelahCueStudio() {
   );
   projectLiveRef.current = projectCatalogOrAdHoc;
 
+  const rememberProjectedScripture = useCallback((cue: CueSuggestion) => {
+    if (cue.type !== 'scripture' || !cue.bibleRef) return;
+    const parsed = extractScriptureReferences(cue.title)[0];
+    lastProjectedScriptureRef.current = {
+      translationCode: cue.bibleRef.translationCode,
+      bookNumber: cue.bibleRef.bookNumber,
+      chapterNumber: cue.bibleRef.chapterNumber,
+      verseNumber: parsed?.endVerse ?? parsed?.startVerse ?? cue.bibleRef.verseNumber,
+    };
+  }, []);
+
+  const advanceSpokenVerse = useCallback(async () => {
+    const cur = lastProjectedScriptureRef.current;
+    if (!cur) return;
+    const translationCode =
+      cur.translationCode || bible.activeTranslation?.code || bible.prefs.preferredTranslation;
+    const startBook = getBookByNumber(cur.bookNumber);
+    if (!startBook) return;
+    let bookNumber = cur.bookNumber;
+    let chapterNumber = cur.chapterNumber;
+    let rows = await bibleClient
+      .getChapter(translationCode, bookNumber, chapterNumber)
+      .catch(() => []);
+    let next = rows.find((v) => v.verseNumber === cur.verseNumber + 1);
+    if (!next) {
+      if (chapterNumber < startBook.chaptersCount) {
+        chapterNumber += 1;
+      } else if (bookNumber < 66) {
+        bookNumber += 1;
+        chapterNumber = 1;
+      } else {
+        return;
+      }
+      rows = await bibleClient
+        .getChapter(translationCode, bookNumber, chapterNumber)
+        .catch(() => []);
+      next = rows[0];
+    }
+    if (!next) return;
+    const nextBook = getBookByNumber(bookNumber);
+    if (!nextBook) return;
+    const built = buildScriptureSlides({
+      book: nextBook,
+      chapterNumber,
+      verses: [next],
+      translationCode,
+      versesPerSlide: 1,
+      includeTranslation: bible.prefs.includeTranslationInSlide,
+      showVerseNumbers: bible.prefs.showVerseNumbers,
+    });
+    const slide = built.slides[0];
+    if (!slide) return;
+    lastProjectedScriptureRef.current = {
+      translationCode,
+      bookNumber,
+      chapterNumber,
+      verseNumber: next.verseNumber,
+    };
+    projectCatalogOrAdHoc(slide, built.title, undefined, 0, 'scripture', built.slides);
+    setCueSuggestions([
+      {
+        id: `spoken-next-${bookNumber}-${chapterNumber}-${next.verseNumber}`,
+        source: 'catalog',
+        type: 'scripture',
+        title: built.title,
+        subtitle: `${translationCode} Offline Bible`,
+        confidence: 1,
+        reason: 'Spoken "next verse"',
+        slide,
+        slides: built.slides,
+        bibleRef: {
+          translationCode,
+          bookNumber,
+          chapterNumber,
+          verseNumber: next.verseNumber,
+        },
+      },
+    ]);
+  }, [
+    projectCatalogOrAdHoc,
+    bible.activeTranslation?.code,
+    bible.prefs.preferredTranslation,
+    bible.prefs.includeTranslationInSlide,
+    bible.prefs.showVerseNumbers,
+  ]);
+
   const autoCueRef = useRef(autoCueArmed);
   autoCueRef.current = autoCueArmed;
   const cueSeqRef = useRef(0);
@@ -1368,6 +1484,7 @@ function SelahCueStudio() {
           return;
         }
         lastAutoProjectRef.current = { key, at: now };
+        rememberProjectedScripture(cue);
         projectCatalogOrAdHoc(cue.slide, cue.title, cue.segmentId, cue.slideIndex, cue.type, cue.slides);
       };
 
@@ -1495,6 +1612,7 @@ function SelahCueStudio() {
       library,
       activeSegment?.id,
       projectCatalogOrAdHoc,
+      rememberProjectedScripture,
       bible.ready,
       bible.activeTranslation?.code,
       bible.prefs.preferredTranslation,
@@ -1527,6 +1645,7 @@ function SelahCueStudio() {
     onPartialTranscript: (text) => {
       const trimmed = text.trim();
       if (trimmed.length < 4) return;
+      if (parseSpokenNavigationCommand(trimmed)) return;
       if (partialCueTimerRef.current !== null) {
         window.clearTimeout(partialCueTimerRef.current);
       }
@@ -1559,6 +1678,12 @@ function SelahCueStudio() {
         partialCueTimerRef.current = null;
       }
       partialRefStreakRef.current = { sig: '', count: 0 };
+      const navCommand = parseSpokenNavigationCommand(text);
+      if (navCommand) {
+        lastTranscriptRef.current = { text: '', at: 0 };
+        if (navCommand === 'next-verse') void advanceSpokenVerse();
+        return;
+      }
       const now = Date.now();
       const prev = lastTranscriptRef.current;
       const words = text.trim().split(/\s+/).filter(Boolean).length;
@@ -3943,7 +4068,8 @@ function SelahCueStudio() {
                                       <div className="flex items-center gap-1 shrink-0">
                                         <button
                                           type="button"
-                                          onClick={() =>
+                                          onClick={() => {
+                                            rememberProjectedScripture(cue);
                                             projectCatalogOrAdHoc(
                                               cue.slide,
                                               cue.title,
@@ -3951,8 +4077,8 @@ function SelahCueStudio() {
                                               cue.slideIndex,
                                               cue.type,
                                               cue.slides,
-                                            )
-                                          }
+                                            );
+                                          }}
                                           title="Project Now"
                                           aria-label="Project Now"
                                           className="p-1.5 rounded bg-[#141417] dark:bg-[#B5E635] text-white dark:text-[#0B0B0D] hover:opacity-90"
